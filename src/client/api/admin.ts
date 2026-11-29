@@ -98,7 +98,18 @@ async function adminRequest(config: AdminApiConfig, path: string, init?: Request
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(text || `Request failed with ${response.status}`);
+    let message = text;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: unknown };
+        if (typeof parsed.error === "string" && parsed.error) {
+          message = parsed.error;
+        }
+      } catch {
+        // Non-JSON error body; keep raw text.
+      }
+    }
+    throw new Error(message || `Request failed with ${response.status}`);
   }
 
   return response;

@@ -6,7 +6,7 @@ export function encodeKey(key: string): string {
 
 export function sanitizeKey(value: string): string {
   const key = value.trim().replace(/^\/+/, "");
-  if (!key || key.includes("..")) throw new Error("Object key is invalid");
+  if (!key || key === "." || key.includes("..")) throw new Error("Object key is invalid");
   return key;
 }
 

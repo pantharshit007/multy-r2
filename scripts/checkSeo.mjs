@@ -49,6 +49,6 @@ for (const html of [workspace, missing]) {
 assert.match(missing, /Page not found/);
 assert.equal((sitemap.match(/<loc>/g) || []).length, 2);
 assert.doesNotMatch(robots, /Disallow:.*buckets/, "Crawlers must be able to read workspace noindex");
-assert.match(redirects, /\/buckets\/\* \/workspace.html 200/);
+assert.match(redirects, /\/buckets\/\* \/workspace 200/);
 assert.doesNotMatch(redirects, /^\/\*\s/m, "Unknown URLs must reach the Pages 404 response");
 console.log("SEO build checks passed");

@@ -170,11 +170,11 @@ export interface UploadEndpointObjectResult {
 }
 
 export async function uploadEndpointObject(record: EndpointRecord, file: File, key: string): Promise<UploadEndpointObjectResult> {
-  const cleanKey = sanitizeKey(normalizeUploadFileName(key || file.name));
+  const uploadKey = sanitizeKey(normalizeUploadFileName(key || file.name));
   const uploadFile = await prepareUploadFile(file, record.uploadSettings.imageUploadSettings);
-  const uploadKey = cleanKey;
+  const skipDuplicates = record.uploadSettings.duplicateStrategy === "skip";
 
-  if (record.uploadSettings.duplicateStrategy === "skip" && (await objectExists(record, uploadKey))) {
+  if (skipDuplicates && (await objectExists(record, uploadKey))) {
     return {
       key: uploadKey,
       publicUrl: publicUrlFor(record, uploadKey),
@@ -186,17 +186,37 @@ export async function uploadEndpointObject(record: EndpointRecord, file: File, k
     };
   }
 
-  await endpointRequest(record, `/${encodeKey(uploadKey)}`, {
+  const response = await endpointFetch(record, `/${encodeKey(uploadKey)}`, {
     method: "PUT",
-    headers: { "content-type": uploadFile.type || guessContentType(uploadKey) },
+    headers: {
+      "content-type": uploadFile.type || guessContentType(uploadKey),
+      ...(skipDuplicates ? { "if-none-match": "*" } : {}),
+    },
     body: uploadFile,
   });
+
+  if (skipDuplicates && response.status === 412) {
+    return {
+      key: uploadKey,
+      publicUrl: publicUrlFor(record, uploadKey),
+      skipped: true,
+      renamedFrom: null,
+      originalSize: file.size,
+      uploadedSize: 0,
+      image: null,
+    };
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(text || `Request failed with ${response.status}`);
+  }
 
   return {
     key: uploadKey,
     publicUrl: publicUrlFor(record, uploadKey),
     skipped: false,
-    renamedFrom: uploadKey === cleanKey ? null : cleanKey,
+    renamedFrom: null,
     originalSize: file.size,
     uploadedSize: uploadFile.size,
     image: isImageFile(file)

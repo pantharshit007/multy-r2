@@ -1,13 +1,19 @@
+const textEncoder = new TextEncoder();
+
+export async function sha256Hex(payload: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(payload));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export async function hmacSha256Base64Url(secretValue: string, payload: string): Promise<string> {
-  const encoder = new TextEncoder();
   const secret = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(secretValue),
+    textEncoder.encode(secretValue),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
   );
-  const signature = await crypto.subtle.sign("HMAC", secret, encoder.encode(payload));
+  const signature = await crypto.subtle.sign("HMAC", secret, textEncoder.encode(payload));
   return base64Url(signature);
 }
 

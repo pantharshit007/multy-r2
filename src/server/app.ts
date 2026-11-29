@@ -1,40 +1,60 @@
 import { Hono } from "hono";
-import { API_PREFIX, HEALTH_CHECK_MESSAGE, PUBLIC_ALIAS_PREFIX, R2_API_PREFIX } from "./constants";
-import { applyCorsHeaders, corsMiddleware } from "./middleware/cors";
-import { adminRoutes } from "./routes/admin";
-import { endpointRoutes } from "./routes/endpoint";
-import { publicAliasRoutes } from "./routes/publicAlias";
+import {
+  BUCKETS_API_PREFIX,
+  HEALTHZ_PATH,
+  PUBLIC_ALIAS_PREFIX,
+  R2_API_PREFIX,
+} from "./config/constants";
+import { normalizeError } from "./core/errors";
+import { applyCorsHeaders, corsMiddleware } from "./core/middleware/cors";
+import { bucketsRoutes } from "./modules/buckets/routes";
+import { cdnRoutes } from "./modules/cdn/routes";
+import { healthRoutes } from "./modules/health/routes";
+import { r2Routes } from "./modules/r2/routes";
 import type { AppEnv } from "./types";
 
 /**
- * Root Worker app (API only; the SPA is hosted separately on Pages).
+ * Determines whether a path expects JSON error bodies (`{ error }`) vs plain
+ * text. All `/api/*` control-plane/CLI routes and `/healthz` use JSON; the
+ * legacy `/api/r2/*` object API and public `/cdn/*` aliases return plain text.
+ */
+function expectsJsonError(pathname: string): boolean {
+  if (pathname === HEALTHZ_PATH) return true;
+  if (pathname === R2_API_PREFIX || pathname.startsWith(`${R2_API_PREFIX}/`)) return false;
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+/**
+ * Root Multy R2 Worker app (API only; the SPA is hosted separately on Pages).
  *
- * Routing precedence (first match wins; static paths beat the `:bindingName`
- * param, so the alias never shadows the routes above it):
- *  1. `GET /` -> health check.
- *  2. `/api/r2/*` -> r2 object API (registered before `/api` so it is not
- *     swallowed by the admin catch-all).
- *  3. `/api/*` -> D1 control-plane (admin) API.
- *  4. `GET/HEAD /cdn/:key` and `/cdn/:bindingName/:key` -> public read-only
- *     object aliases. The `/cdn` prefix keeps arbitrary two-segment paths
- *     (e.g. `/foo/bar`) from being parsed as a binding, so they 404 instead of
- *     erroring as a bad binding lookup.
+ * Route manifest (all prefixes are disjoint — zero mount-order traps):
+ *  - `GET /`, `GET /healthz`  → health & liveness (`modules/health`)
+ *  - `/api/r2/*`              → stateless R2 object API (`modules/r2`)
+ *  - `/api/buckets/*`         → D1 bucket control plane & signed links (`modules/buckets`)
+ *  - `/cdn/*`                 → public read-only R2 aliases (`modules/cdn`)
  */
 export const app = new Hono<AppEnv>({ strict: false });
 
-// Root-level CORS so every path (including unmatched / preflight) gets headers.
-// Sub-apps also mount corsMiddleware; applying twice is harmless.
 app.use("*", corsMiddleware);
 
 app.onError((error, c) => {
-  console.error(error);
-  const response = c.text(error instanceof Error ? error.message : "Internal Server Error", 500);
+  const { status, message } = normalizeError(error);
+  const response = expectsJsonError(c.req.path)
+    ? c.json({ error: message }, status)
+    : c.text(message, status);
   applyCorsHeaders(response.headers, c.req.header("Origin"));
   return response;
 });
 
-app.get("/", (c) => c.text(HEALTH_CHECK_MESSAGE));
+app.notFound((c) => {
+  const response = expectsJsonError(c.req.path)
+    ? c.json({ error: "API route not found" }, 404)
+    : c.text("Route not found", 404);
+  applyCorsHeaders(response.headers, c.req.header("Origin"));
+  return response;
+});
 
-app.route(R2_API_PREFIX, endpointRoutes);
-app.route(API_PREFIX, adminRoutes);
-app.route(PUBLIC_ALIAS_PREFIX, publicAliasRoutes);
+app.route("/", healthRoutes);
+app.route(R2_API_PREFIX, r2Routes);
+app.route(BUCKETS_API_PREFIX, bucketsRoutes);
+app.route(PUBLIC_ALIAS_PREFIX, cdnRoutes);

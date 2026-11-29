@@ -39,7 +39,10 @@ export function buildDerivedObjectName(
 export function buildBaseObjectName(file: File | null, manualName: string, settings: UploadSettings): string {
   const name = normalizeUploadFileName(manualName.trim() || file?.name || "");
   if (!name) return "";
-  return file && file.type.startsWith("image/")
+  const willConvertImage =
+    settings.imageUploadSettings.compressImagesBeforeUploading ||
+    settings.imageUploadSettings.removeExif;
+  return file && file.type.startsWith("image/") && willConvertImage
     ? replaceExtension(name, settings.imageUploadSettings.outputFormat)
     : name;
 }
