@@ -50,12 +50,14 @@ The client (Pages) and server (Worker) are independent deploys.
 - `scripts/generateBucketNames.mjs` reads `r2_buckets` from `wrangler.jsonc` and
   writes `src/server/generated/bucketNames.ts` (`BUCKET_NAMES`). Run via
   `pnpm gen:bindings`; `build:worker` and `wr:dev` run it automatically so the map never
-  drifts from `wrangler.jsonc`.
+  drifts from `wrangler.jsonc`. `pnpm build:worker-bundle` (`scripts/buildWorkerBundle.mjs`)
+  temporarily emits an empty map and restores the tracked file so personal bucket names
+  never leak into public `worker.js` releases.
 
 ## Local Worker
 
 - `src/server/index.ts` is the API endpoint Worker.
-- It expects an R2 binding named `R2_BUCKET` or `BUCKET_A`.
+- It expects `DEFAULT_BUCKET_BINDING` or an R2 binding named `R2_BUCKET` or `BUCKET_A`.
 - It expects `AUTH_KEY_SECRET` in `.dev.vars` for local auth.
 
 ## Commands
@@ -63,7 +65,11 @@ The client (Pages) and server (Worker) are independent deploys.
 - Install: `pnpm install`
 - UI dev: `pnpm dev`
 - Worker dev: `pnpm wr:dev`
+- Typecheck: `pnpm typecheck`
+- Server tests: `pnpm test:server`
 - Build client: `pnpm build:client` (alias: `pnpm build`)
+- SEO checks: `pnpm test:seo`
+- Worker bundle: `pnpm build:worker-bundle`
 - Deploy Worker: `pnpm deploy:worker`
 - Deploy Pages: `pnpm deploy:pages`
 
@@ -72,8 +78,9 @@ The client (Pages) and server (Worker) are independent deploys.
 - Keep dependencies pinned.
 - Use Tailwind CSS v4 for UI styling.
 - Keep docs lean and direct.
+- Update `CHANGELOG.md` and bump the version in `package.json` for notable changes and PRs.
 - If something is constant or is changeable like a timeout of iteration number, it should be defined in `constants.ts`.
 - Types should be defined in `types/` folder.
 - If something is reusable logical unit, it should be defined in `lib/` folder.
 - Move all the utility functions to `utils/` folder.
-- Don't clutter a single file with too many functions, move them to there respective folder (ex: utils, services, controllers).
+- Don't clutter a single file with too many functions, move them to their respective folder (ex: `config/`, `core/`, `services/`, `modules/`, `utils/`).
