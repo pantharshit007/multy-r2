@@ -30,14 +30,17 @@ function resolvePublicAlias(c: AppContext): { bucket: R2Bucket; key: string } {
   };
 }
 
-export async function headCdnObjectHandler(c: AppContext): Promise<Response> {
+/**
+ * Hono dispatches `HEAD` through matching `GET` routes; branching here ensures
+ * `HEAD /cdn/...` calls `bucket.head()` without opening an R2 body stream.
+ */
+export async function getOrHeadCdnObjectHandler(c: AppContext): Promise<Response> {
   const { bucket, key } = resolvePublicAlias(c);
-  const object = await headR2Object(bucket, key);
-  return buildObjectHeadResponse(object);
-}
+  if (c.req.method === "HEAD") {
+    const object = await headR2Object(bucket, key);
+    return buildObjectHeadResponse(object);
+  }
 
-export async function getCdnObjectHandler(c: AppContext): Promise<Response> {
-  const { bucket, key } = resolvePublicAlias(c);
   const object = await getR2Object(bucket, key);
   return buildObjectGetResponse(object, key);
 }

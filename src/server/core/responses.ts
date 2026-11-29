@@ -9,6 +9,8 @@ export function buildObjectHeadResponse(object: R2Object, options?: ObjectRespon
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set("etag", object.httpEtag);
+  headers.set("content-length", String(object.size));
+  headers.set("x-content-type-options", "nosniff");
   if (options?.cacheControl) {
     headers.set("cache-control", options.cacheControl);
   }
@@ -27,6 +29,8 @@ export function buildObjectGetResponse(
     headers.set("content-type", guessContentType(key));
   }
   headers.set("etag", object.httpEtag);
+  headers.set("content-length", String(object.size));
+  headers.set("x-content-type-options", "nosniff");
   if (options?.cacheControl) {
     headers.set("cache-control", options.cacheControl);
   }

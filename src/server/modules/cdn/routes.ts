@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../../types";
-import { getCdnObjectHandler, headCdnObjectHandler } from "./handlers";
+import { getOrHeadCdnObjectHandler } from "./handlers";
 
 /**
  * Public, read-only short alias for serving R2 objects. Mounted at `/cdn`.
@@ -10,7 +10,7 @@ import { getCdnObjectHandler, headCdnObjectHandler } from "./handlers";
  */
 export const cdnRoutes = new Hono<AppEnv>({ strict: false });
 
-cdnRoutes.get("/:bindingName/:key{.+}", getCdnObjectHandler);
-cdnRoutes.on("HEAD", "/:bindingName/:key{.+}", headCdnObjectHandler);
-cdnRoutes.get("/:key{.+}", getCdnObjectHandler);
-cdnRoutes.on("HEAD", "/:key{.+}", headCdnObjectHandler);
+// Hono dispatches HEAD through GET; `getOrHeadCdnObjectHandler` branches on
+// `c.req.method` so HEAD calls `bucket.head()` directly.
+cdnRoutes.get("/:bindingName/:key{.+}", getOrHeadCdnObjectHandler);
+cdnRoutes.get("/:key{.+}", getOrHeadCdnObjectHandler);

@@ -4,7 +4,6 @@ export class ApiError extends Error {
   constructor(
     public readonly status: ContentfulStatusCode,
     message: string,
-    public readonly code?: string,
   ) {
     super(message);
   }
@@ -13,7 +12,6 @@ export class ApiError extends Error {
 export interface NormalizedError {
   status: ContentfulStatusCode;
   message: string;
-  code?: string;
 }
 
 /**
@@ -22,7 +20,7 @@ export interface NormalizedError {
  */
 export function normalizeError(error: unknown): NormalizedError {
   if (error instanceof ApiError) {
-    return { status: error.status, message: error.message, code: error.code };
+    return { status: error.status, message: error.message };
   }
 
   console.error(error);

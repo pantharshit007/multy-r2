@@ -12,7 +12,7 @@ import {
 import { ApiError } from "../../core/errors";
 import { getRequiredDb } from "../../core/middleware/requireDb";
 import { buildObjectGetResponse } from "../../core/responses";
-import { sanitizeObjectKey } from "../../core/utils/objectKey";
+import { resolveObjectKeyFromRequest, sanitizeObjectKey } from "../../core/utils/objectKey";
 import { clampNumber, isFile, readJsonObject, trimToNull } from "../../core/utils/validation";
 import { getBoundR2Bucket } from "../../services/r2Bindings";
 import { deleteR2Object, getR2Object, listR2Objects, putR2Object } from "../../services/r2Objects";
@@ -29,7 +29,8 @@ import { parseBucketInput, parseBucketPatchInput } from "./validator";
 
 const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
 const bucketIdParam = (c: AppContext): string => c.req.param("bucketId") ?? "";
-const objectKeyParam = (c: AppContext): string => sanitizeObjectKey(c.req.param("key") ?? "");
+const objectKeyParam = (c: AppContext): string =>
+  resolveObjectKeyFromRequest(c, c.req.param("key") ?? "");
 
 export async function listBucketsHandler(c: AppContext): Promise<Response> {
   return c.json(await listBucketRecords(getRequiredDb(c)));
@@ -62,7 +63,6 @@ export async function listBucketObjectsHandler(c: AppContext): Promise<Response>
 
   const listed = await listR2Objects(r2, {
     prefix: c.req.query("prefix") ?? undefined,
-    delimiter: c.req.query("delimiter") ?? undefined,
     cursor: c.req.query("cursor") ?? undefined,
     limit,
   });

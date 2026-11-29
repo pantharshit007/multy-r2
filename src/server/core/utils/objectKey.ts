@@ -1,24 +1,25 @@
+import { sanitizeKey } from "../../../shared/utils/objectKeys";
 import type { AppContext } from "../../types";
 import { ApiError } from "../errors";
 
 export { encodeKey } from "../../../shared/utils/objectKeys";
 
-/** Validates and normalizes an object key, rejecting empty or path-traversal keys. */
+/** Validates and normalizes an object key using the shared key policy. */
 export function sanitizeObjectKey(value: string): string {
-  const key = value.replace(/^\/+/, "").trim();
-  if (!key || key === "." || key.includes("..")) {
+  try {
+    return sanitizeKey(value);
+  } catch {
     throw new ApiError(400, "Object key is invalid");
   }
-  return key;
 }
 
 /**
- * Extracts and normalizes `:key` while preserving a trailing slash from the
- * original request pathname (Hono's non-strict router strips trailing slashes,
- * which are meaningful for R2 folder placeholder keys).
+ * Extracts and normalizes `:key` while preserving the exact trailing slash
+ * stripped by Hono's `strict: false` router. When the request pathname ends
+ * with a literal `/`, Hono always strips exactly one trailing slash from the
+ * matched `:key` param (even for keys like `reports//` or `reports%2F/`).
  */
 export function resolveObjectKeyFromRequest(c: AppContext, rawKey: string): string {
-  const key = sanitizeObjectKey(rawKey);
   const hasTrailingSlash = new URL(c.req.url).pathname.endsWith("/");
-  return hasTrailingSlash && !key.endsWith("/") ? `${key}/` : key;
+  return sanitizeObjectKey(hasTrailingSlash ? `${rawKey}/` : rawKey);
 }

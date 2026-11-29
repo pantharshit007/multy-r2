@@ -172,9 +172,10 @@ export interface UploadEndpointObjectResult {
 export async function uploadEndpointObject(record: EndpointRecord, file: File, key: string): Promise<UploadEndpointObjectResult> {
   const uploadKey = sanitizeKey(normalizeUploadFileName(key || file.name));
   const uploadFile = await prepareUploadFile(file, record.uploadSettings.imageUploadSettings);
-  const skipDuplicates = record.uploadSettings.duplicateStrategy === "skip";
 
-  if (skipDuplicates && (await objectExists(record, uploadKey))) {
+  // Use HEAD-then-PUT from the browser so Skip mode stays compatible with older
+  // Workers whose CORS preflight only allows `content-type` and `x-api-key`.
+  if (record.uploadSettings.duplicateStrategy === "skip" && (await objectExists(record, uploadKey))) {
     return {
       key: uploadKey,
       publicUrl: publicUrlFor(record, uploadKey),
@@ -186,31 +187,11 @@ export async function uploadEndpointObject(record: EndpointRecord, file: File, k
     };
   }
 
-  const response = await endpointFetch(record, `/${encodeKey(uploadKey)}`, {
+  await endpointRequest(record, `/${encodeKey(uploadKey)}`, {
     method: "PUT",
-    headers: {
-      "content-type": uploadFile.type || guessContentType(uploadKey),
-      ...(skipDuplicates ? { "if-none-match": "*" } : {}),
-    },
+    headers: { "content-type": uploadFile.type || guessContentType(uploadKey) },
     body: uploadFile,
   });
-
-  if (skipDuplicates && response.status === 412) {
-    return {
-      key: uploadKey,
-      publicUrl: publicUrlFor(record, uploadKey),
-      skipped: true,
-      renamedFrom: null,
-      originalSize: file.size,
-      uploadedSize: 0,
-      image: null,
-    };
-  }
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new Error(text || `Request failed with ${response.status}`);
-  }
 
   return {
     key: uploadKey,

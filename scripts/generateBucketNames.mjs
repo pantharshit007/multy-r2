@@ -70,7 +70,7 @@ function stripJsonComments(text) {
 }
 
 function main() {
-  const empty = process.argv.includes("--empty") || process.env.MULTY_EMPTY_BUCKET_NAMES === "1";
+  const empty = process.argv.includes("--empty");
   let entries = [];
 
   if (!empty) {

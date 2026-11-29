@@ -8,7 +8,7 @@ import { BUCKET_NAMES } from "../generated/bucketNames";
 /** Validates a user-supplied R2 binding variable name. */
 export function assertValidUserBindingName(value: string): string {
   const trimmed = value.trim();
-  if (!BINDING_NAME_REGEX.test(trimmed)) {
+  if (!trimmed || !BINDING_NAME_REGEX.test(trimmed)) {
     throw new ApiError(
       400,
       "Binding name must start with a letter or underscore and contain only letters, digits, underscores, or hyphens",
@@ -32,16 +32,24 @@ export function getBoundR2Bucket(env: Env, bucket: Bucket): R2Bucket {
 }
 
 /**
- * Resolves the default R2 bucket:
- *  1. Explicit `env.DEFAULT_BUCKET_BINDING` (if configured and bound)
- *  2. Standard default names (`R2_BUCKET`, then `BUCKET_A`)
- *  3. First bound R2 bucket on `env` (alphabetical fallback)
+ * Resolves the default R2 bucket for unscoped `/api/r2` and `/cdn` routes:
+ *  1. Explicit `env.DEFAULT_BUCKET_BINDING` — fails fast with 500 if set but invalid/unbound.
+ *  2. Standard default names (`R2_BUCKET`, then `BUCKET_A`).
+ *
+ * Never falls back arbitrarily across other bindings so adding or renaming a
+ * bucket can never silently expose or retarget unscoped requests.
  */
 export function getDefaultR2Bucket(env: Env): R2Bucket {
-  const explicitDefault = env.DEFAULT_BUCKET_BINDING?.trim();
-  if (explicitDefault) {
+  if (env.DEFAULT_BUCKET_BINDING !== undefined) {
+    const explicitDefault = env.DEFAULT_BUCKET_BINDING.trim();
+    if (!explicitDefault || !BINDING_NAME_REGEX.test(explicitDefault)) {
+      throw new ApiError(500, "DEFAULT_BUCKET_BINDING is not a valid R2 binding name");
+    }
     const candidate = env[explicitDefault];
-    if (isR2Bucket(candidate)) return candidate;
+    if (!isR2Bucket(candidate)) {
+      throw new ApiError(500, `DEFAULT_BUCKET_BINDING '${explicitDefault}' is not configured on this Worker`);
+    }
+    return candidate;
   }
 
   for (const name of DEFAULT_R2_BINDING_NAMES) {
@@ -49,23 +57,19 @@ export function getDefaultR2Bucket(env: Env): R2Bucket {
     if (isR2Bucket(candidate)) return candidate;
   }
 
-  const fallback = Object.entries(env)
-    .filter(([, value]) => isR2Bucket(value))
-    .sort(([left], [right]) => left.localeCompare(right))[0];
-
-  if (fallback) {
-    return fallback[1] as R2Bucket;
-  }
-
   throw new ApiError(
     500,
-    `Configure an R2 binding (e.g. ${DEFAULT_R2_BINDING_NAMES[0]} or ${DEFAULT_R2_BINDING_NAMES[1]}) on this Worker`,
+    `Configure an R2 binding named ${DEFAULT_R2_BINDING_NAMES[0]} or ${DEFAULT_R2_BINDING_NAMES[1]}, or set DEFAULT_BUCKET_BINDING`,
   );
 }
 
-/** Resolves an explicit R2 binding or falls back to the default bucket. */
-export function getSelectedR2Bucket(env: Env, bindingName: string | null): R2Bucket {
-  if (!bindingName || !bindingName.trim()) {
+/**
+ * Resolves an explicit R2 binding when `bindingName` is provided (`string`),
+ * or falls back to the default bucket only when unscoped (`undefined`).
+ * A blank string (e.g. `/api/r2/bucket/%20`) is rejected with 400.
+ */
+export function getSelectedR2Bucket(env: Env, bindingName: string | undefined): R2Bucket {
+  if (bindingName === undefined) {
     return getDefaultR2Bucket(env);
   }
 

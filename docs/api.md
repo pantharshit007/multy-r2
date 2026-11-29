@@ -47,7 +47,7 @@ Worker liveness.
 
 ### `GET /healthz`
 
-JSON liveness check (probes `DB` when bound).
+JSON liveness check. Pass `?probe=true` to run a `SELECT 1` query against `DB` when bound.
 
 **Auth:** none  
 **Response:** `200` `{ "ok": true, "db": true | false }`
@@ -62,7 +62,7 @@ Operates on R2 bindings attached to this Worker. Used by the client when an endp
 
 | Scope | Path prefix | Bucket |
 | --- | --- | --- |
-| Default | `/api/r2/...` | First available of `R2_BUCKET` or `BUCKET_A` |
+| Default | `/api/r2/...` | `DEFAULT_BUCKET_BINDING` env var if set, otherwise first available of `R2_BUCKET` or `BUCKET_A` |
 | Explicit | `/api/r2/bucket/:bindingName/...` | `env[bindingName]` |
 
 `:bindingName` is the wrangler/dashboard binding variable name (e.g. `BUCKET_A`).  
@@ -77,7 +77,7 @@ Objects with those key shapes remain reachable via explicit `/bucket/:bindingNam
 
 ### `GET /api/r2/bindings`
 
-List R2 bindings on this Worker (probes each env value that looks like an R2 bucket).
+List R2 bindings on this Worker. By default, returns detected bindings without running Class A `list` probes; pass `?probe=true` to verify each binding with a live `list({ limit: 1 })` call.
 
 **Auth:** required  
 **Response:** `200` JSON array

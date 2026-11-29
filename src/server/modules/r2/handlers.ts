@@ -4,6 +4,7 @@ import {
   MAX_OBJECT_LIST_LIMIT,
   MIN_OBJECT_LIST_LIMIT,
 } from "../../config/constants";
+import { assertAuthorized } from "../../core/middleware/auth";
 import { buildObjectGetResponse, buildObjectHeadResponse } from "../../core/responses";
 import { resolveObjectKeyFromRequest } from "../../core/utils/objectKey";
 import { clampNumber } from "../../core/utils/validation";
@@ -18,7 +19,7 @@ import {
 import type { AppContext } from "../../types";
 
 function resolveBucket(c: AppContext): R2Bucket {
-  return getSelectedR2Bucket(c.env, c.req.param("bindingName") ?? null);
+  return getSelectedR2Bucket(c.env, c.req.param("bindingName"));
 }
 
 function resolveKey(c: AppContext): string {
@@ -32,7 +33,7 @@ export async function listBindingsHandler(c: AppContext): Promise<Response> {
 
 export function healthCheckHandler(c: AppContext): Response {
   const bindingName = c.req.param("bindingName");
-  if (bindingName) {
+  if (bindingName !== undefined) {
     getSelectedR2Bucket(c.env, bindingName);
   }
   return c.text(HEALTH_CHECK_MESSAGE);
@@ -60,12 +61,18 @@ export async function listObjectsHandler(c: AppContext): Promise<Response> {
   });
 }
 
-export async function headObjectHandler(c: AppContext): Promise<Response> {
-  const object = await headR2Object(resolveBucket(c), resolveKey(c));
-  return buildObjectHeadResponse(object);
-}
+/**
+ * Hono dispatches `HEAD` through matching `GET` routes before discarding the
+ * body, so branching on `c.req.method` here ensures `HEAD /api/r2/:key`
+ * enforces auth and calls `bucket.head()` instead of `bucket.get()`.
+ */
+export async function getOrHeadObjectHandler(c: AppContext): Promise<Response> {
+  if (c.req.method === "HEAD") {
+    assertAuthorized(c);
+    const object = await headR2Object(resolveBucket(c), resolveKey(c));
+    return buildObjectHeadResponse(object);
+  }
 
-export async function getObjectHandler(c: AppContext): Promise<Response> {
   const key = resolveKey(c);
   const object = await getR2Object(resolveBucket(c), key);
   return buildObjectGetResponse(object, key);

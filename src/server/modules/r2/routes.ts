@@ -4,8 +4,7 @@ import { requireAuth } from "../../core/middleware/auth";
 import type { AppEnv } from "../../types";
 import {
   deleteObjectHandler,
-  getObjectHandler,
-  headObjectHandler,
+  getOrHeadObjectHandler,
   healthCheckHandler,
   listBindingsHandler,
   listObjectsHandler,
@@ -15,8 +14,9 @@ import {
 function defineBucketObjectRoutes(app: Hono<AppEnv>): void {
   app.get("/", healthCheckHandler);
   app.patch("/", requireAuth, listObjectsHandler);
-  app.get("/:key{.+}", getObjectHandler);
-  app.on("HEAD", "/:key{.+}", requireAuth, headObjectHandler);
+  // Hono dispatches HEAD through GET; `getOrHeadObjectHandler` branches on
+  // `c.req.method` to enforce auth and call `bucket.head()` on HEAD.
+  app.get("/:key{.+}", getOrHeadObjectHandler);
   app.put("/:key{.+}", requireAuth, putObjectHandler);
   app.delete("/:key{.+}", requireAuth, deleteObjectHandler);
 }
@@ -24,7 +24,7 @@ function defineBucketObjectRoutes(app: Hono<AppEnv>): void {
 /**
  * Stateless R2 object API. Mounted at `/api/r2`.
  *
- *   GET    /api/r2/bindings                      list R2 bindings (auth)
+ *   GET    /api/r2/bindings                      list R2 bindings (auth; optional `?probe=true`)
  *   GET    /api/r2                               health check (default bucket)
  *   PATCH  /api/r2                               list objects (auth; supports prefix, delimiter, cursor, limit)
  *   GET    /api/r2/:key                          download object (public)

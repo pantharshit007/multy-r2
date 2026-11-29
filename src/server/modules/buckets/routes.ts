@@ -30,13 +30,12 @@ import {
  */
 export const bucketsRoutes = new Hono<AppEnv>({ strict: false });
 
-bucketsRoutes.use("*", requireDb);
-
 // Public: signed private-link reader (validated by HMAC signature, not API key).
-bucketsRoutes.get("/:bucketId/signed/:key{.+}", getSignedObjectHandler);
+bucketsRoutes.get("/:bucketId/signed/:key{.+}", requireDb, getSignedObjectHandler);
 
-// Everything below requires authentication (`Authorization: Bearer` or `x-api-key`).
-bucketsRoutes.use("*", requireAuth);
+// Authenticate before checking DB availability so unauthenticated callers never
+// receive 501 config details instead of 401.
+bucketsRoutes.use("*", requireAuth, requireDb);
 
 bucketsRoutes.get("/", listBucketsHandler);
 bucketsRoutes.post("/", createBucketHandler);
