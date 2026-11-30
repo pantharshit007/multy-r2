@@ -2125,13 +2125,17 @@ var FOLDER_CONTENT_TYPE = "application/x-directory";
 var R2_API_PREFIX = "/api/r2";
 var PUBLIC_ALIAS_PREFIX = "/cdn";
 
-// src/server/constants/index.ts
-var API_PREFIX = "/api";
+// src/server/config/constants.ts
+var HEALTHZ_PATH = "/healthz";
+var BUCKETS_API_PREFIX = "/api/buckets";
 var BUCKET_SCOPE_BASE = "/bucket/:bindingName";
 var CORS_ALLOWED_METHODS = ["GET", "HEAD", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"];
-var CORS_ALLOWED_HEADERS = ["content-type", "x-api-key"];
+var CORS_ALLOWED_HEADERS = ["content-type", "x-api-key", "authorization", "if-none-match"];
 var CORS_MAX_AGE_SECONDS = 86400;
-var DEFAULT_OBJECT_LIST_LIMIT = 100;
+var AUTHORIZATION_HEADER = "authorization";
+var BEARER_PREFIX = "Bearer ";
+var DEFAULT_ADMIN_LIST_LIMIT = 100;
+var DEFAULT_R2_LIST_LIMIT = 1e3;
 var MIN_OBJECT_LIST_LIMIT = 1;
 var MAX_OBJECT_LIST_LIMIT = 1e3;
 var MIN_PRIVATE_LINK_TTL_SECONDS = 60;
@@ -2144,7 +2148,26 @@ var DEFAULT_BUCKET_SORT_ORDER = 0;
 var ACCESS_MODES = ["public", "private", "signed-link"];
 var HEALTH_CHECK_MESSAGE = "Multy R2 endpoint worker is running";
 
-// src/server/middleware/cors.ts
+// src/server/core/errors.ts
+var ApiError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+  static {
+    __name(this, "ApiError");
+  }
+};
+function normalizeError(error) {
+  if (error instanceof ApiError) {
+    return { status: error.status, message: error.message };
+  }
+  console.error(error);
+  return { status: 500, message: "Unexpected server error" };
+}
+__name(normalizeError, "normalizeError");
+
+// src/server/core/middleware/cors.ts
 var ALLOW_METHODS = CORS_ALLOWED_METHODS.join(", ");
 var ALLOW_HEADERS = CORS_ALLOWED_HEADERS.join(", ");
 function applyCorsHeaders(headers, requestOrigin) {
@@ -2155,7 +2178,7 @@ function applyCorsHeaders(headers, requestOrigin) {
   const vary = headers.get("Vary");
   if (!vary) {
     headers.set("Vary", "Origin");
-  } else if (!vary.split(",").map((v) => v.trim().toLowerCase()).includes("origin")) {
+  } else if (!vary.split(",").map((value) => value.trim().toLowerCase()).includes("origin")) {
     headers.append("Vary", "Origin");
   }
 }
@@ -2170,6 +2193,88 @@ var corsMiddleware = /* @__PURE__ */ __name(async (c, next) => {
   await next();
   applyCorsHeaders(c.res.headers, requestOrigin);
 }, "corsMiddleware");
+
+// src/server/core/utils/crypto.ts
+var textEncoder = new TextEncoder();
+async function hmacSha256Base64Url(secretValue, payload) {
+  const secret = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(secretValue),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", secret, textEncoder.encode(payload));
+  return base64Url(signature);
+}
+__name(hmacSha256Base64Url, "hmacSha256Base64Url");
+function constantTimeEqual(left, right) {
+  if (left.length !== right.length) return false;
+  let result = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    result |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return result === 0;
+}
+__name(constantTimeEqual, "constantTimeEqual");
+function base64Url(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+__name(base64Url, "base64Url");
+
+// src/server/core/middleware/auth.ts
+function extractAuthCredentials(request) {
+  const credentials = [];
+  const authorization = request.headers.get(AUTHORIZATION_HEADER);
+  if (authorization && authorization.toLowerCase().startsWith(BEARER_PREFIX.toLowerCase())) {
+    const token = authorization.slice(BEARER_PREFIX.length).trim();
+    if (token) credentials.push({ scheme: "bearer", token });
+  }
+  const apiKey = request.headers.get(API_KEY_HEADER)?.trim();
+  if (apiKey) credentials.push({ scheme: "api-key", token: apiKey });
+  return credentials;
+}
+__name(extractAuthCredentials, "extractAuthCredentials");
+function assertAuthorized(c) {
+  const secret = c.env.AUTH_KEY_SECRET;
+  if (!secret) {
+    throw new ApiError(500, "AUTH_KEY_SECRET must be configured on this Worker");
+  }
+  const matched = extractAuthCredentials(c.req.raw).find(
+    (credential) => constantTimeEqual(credential.token, secret)
+  );
+  if (!matched) {
+    throw new ApiError(401, "Unauthorized");
+  }
+  const auth = { scheme: matched.scheme, isBootstrap: true };
+  c.set("auth", auth);
+  return auth;
+}
+__name(assertAuthorized, "assertAuthorized");
+var requireAuth = /* @__PURE__ */ __name(async (c, next) => {
+  assertAuthorized(c);
+  await next();
+}, "requireAuth");
+
+// src/server/core/middleware/requireDb.ts
+var requireDb = /* @__PURE__ */ __name(async (c, next) => {
+  if (!c.env.DB) {
+    throw new ApiError(501, "D1 database binding 'DB' is not configured on this Worker");
+  }
+  c.set("db", c.env.DB);
+  await next();
+}, "requireDb");
+function getRequiredDb(c) {
+  const db = c.get("db") ?? c.env.DB;
+  if (!db) {
+    throw new ApiError(501, "D1 database binding 'DB' is not configured on this Worker");
+  }
+  return db;
+}
+__name(getRequiredDb, "getRequiredDb");
 
 // src/shared/utils/contentType.ts
 function guessContentType(key) {
@@ -2213,6 +2318,18 @@ function encodeKey(key) {
   return key.split("/").map(encodeURIComponent).join("/");
 }
 __name(encodeKey, "encodeKey");
+function sanitizeKey(value) {
+  const key = value.trim().replace(/^\/+/, "");
+  if (!key || hasDotTraversalSegment(key)) {
+    throw new Error("Object key is invalid");
+  }
+  return key;
+}
+__name(sanitizeKey, "sanitizeKey");
+function hasDotTraversalSegment(path) {
+  return path.split("/").some((segment) => segment === "." || segment === "..");
+}
+__name(hasDotTraversalSegment, "hasDotTraversalSegment");
 function isDirectoryContentType(contentType) {
   if (!contentType) return false;
   return contentType.split(";")[0].trim().toLowerCase() === FOLDER_CONTENT_TYPE;
@@ -2228,26 +2345,64 @@ function joinUrl(base, key) {
 }
 __name(joinUrl, "joinUrl");
 
-// src/server/errors.ts
-var ApiError = class extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
+// src/server/core/responses.ts
+function buildObjectHeadResponse(object, options) {
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set("etag", object.httpEtag);
+  headers.set("content-length", String(object.size));
+  headers.set("x-content-type-options", "nosniff");
+  if (options?.cacheControl) {
+    headers.set("cache-control", options.cacheControl);
   }
-  static {
-    __name(this, "ApiError");
-  }
-};
-function normalizeError(error) {
-  if (error instanceof ApiError) {
-    return { status: error.status, message: error.message };
-  }
-  console.error(error);
-  return { status: 500, message: "Unexpected server error" };
+  return new Response(null, { status: 200, headers });
 }
-__name(normalizeError, "normalizeError");
+__name(buildObjectHeadResponse, "buildObjectHeadResponse");
+function buildObjectGetResponse(object, key, options) {
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  if (!headers.has("content-type")) {
+    headers.set("content-type", guessContentType(key));
+  }
+  headers.set("etag", object.httpEtag);
+  headers.set("content-length", String(object.size));
+  headers.set("x-content-type-options", "nosniff");
+  if (options?.cacheControl) {
+    headers.set("cache-control", options.cacheControl);
+  }
+  return new Response(object.body, { status: 200, headers });
+}
+__name(buildObjectGetResponse, "buildObjectGetResponse");
 
-// src/server/utils/request.ts
+// src/server/core/utils/objectKey.ts
+function sanitizeObjectKey(value) {
+  try {
+    return sanitizeKey(value);
+  } catch {
+    throw new ApiError(400, "Object key is invalid");
+  }
+}
+__name(sanitizeObjectKey, "sanitizeObjectKey");
+function resolveObjectKeyFromRequest(c, rawKey) {
+  const hasTrailingSlash = new URL(c.req.url).pathname.endsWith("/");
+  return sanitizeObjectKey(hasTrailingSlash ? `${rawKey}/` : rawKey);
+}
+__name(resolveObjectKeyFromRequest, "resolveObjectKeyFromRequest");
+
+// src/server/core/utils/validation.ts
+async function readJsonObject(c) {
+  let parsed;
+  try {
+    parsed = await c.req.json();
+  } catch {
+    throw new ApiError(400, "Expected a JSON request body");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ApiError(400, "Expected a JSON object body");
+  }
+  return parsed;
+}
+__name(readJsonObject, "readJsonObject");
 function clampNumber(value, min, max) {
   if (!Number.isFinite(value)) return min;
   return Math.min(Math.max(Math.floor(value), min), max);
@@ -2264,89 +2419,214 @@ function trimToNull(value) {
 }
 __name(trimToNull, "trimToNull");
 
-// src/server/repositories/bucketRepository.ts
-var ACCESS_MODE_SET = new Set(ACCESS_MODES);
-async function listBuckets(env) {
-  const result = await env.DB.prepare(
-    "SELECT * FROM buckets ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
-  ).all();
-  return (result.results ?? []).map(toBucket);
-}
-__name(listBuckets, "listBuckets");
-async function createBucket(env, input) {
-  const parsed = parseBucketInput(input);
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  const id = crypto.randomUUID();
-  await env.DB.prepare(
-    `INSERT INTO buckets (id, name, binding_name, endpoint, custom_domain, access_mode, sort_order, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(
-    id,
-    parsed.name,
-    parsed.bindingName,
-    parsed.endpoint,
-    parsed.customDomain,
-    parsed.accessMode,
-    parsed.sortOrder,
-    now,
-    now
-  ).run();
-  return getBucket(env, id);
-}
-__name(createBucket, "createBucket");
-async function getBucket(env, id) {
-  const row = await env.DB.prepare("SELECT * FROM buckets WHERE id = ?").bind(id).first();
-  if (!row) {
-    throw new ApiError(404, "Bucket not found");
+// src/server/generated/bucketNames.ts
+var BUCKET_NAMES = {};
+
+// src/server/services/r2Bindings.ts
+function assertValidUserBindingName(value) {
+  const trimmed = value.trim();
+  if (!trimmed || !BINDING_NAME_REGEX.test(trimmed)) {
+    throw new ApiError(
+      400,
+      "Binding name must start with a letter or underscore and contain only letters, digits, underscores, or hyphens"
+    );
   }
-  return toBucket(row);
+  return trimmed;
 }
-__name(getBucket, "getBucket");
-async function updateBucket(env, bucketId, input) {
-  const current = await getBucket(env, bucketId);
-  const patch = parseBucketPatchInput(input);
-  const next = { ...current, ...patch };
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  await env.DB.prepare(
-    `UPDATE buckets
-     SET name = ?, binding_name = ?, endpoint = ?, custom_domain = ?, access_mode = ?, sort_order = ?, updated_at = ?
-     WHERE id = ?`
-  ).bind(
-    next.name,
-    next.bindingName,
-    next.endpoint,
-    next.customDomain,
-    next.accessMode,
-    next.sortOrder,
-    now,
-    bucketId
-  ).run();
-  return getBucket(env, bucketId);
+__name(assertValidUserBindingName, "assertValidUserBindingName");
+function getBoundR2Bucket(env, bucket) {
+  if (!bucket.bindingName) {
+    throw new ApiError(400, "This bucket needs a Worker R2 binding for file operations");
+  }
+  const bindingName = assertValidUserBindingName(bucket.bindingName);
+  const binding = env[bindingName];
+  if (!isR2Bucket(binding)) {
+    throw new ApiError(400, `R2 binding '${bindingName}' is not configured on this Worker`);
+  }
+  return binding;
 }
-__name(updateBucket, "updateBucket");
-async function deleteBucket(env, bucketId) {
-  await getBucket(env, bucketId);
-  await env.DB.prepare("DELETE FROM buckets WHERE id = ?").bind(bucketId).run();
+__name(getBoundR2Bucket, "getBoundR2Bucket");
+function getDefaultR2Bucket(env) {
+  if (env.DEFAULT_BUCKET_BINDING !== void 0) {
+    const explicitDefault = env.DEFAULT_BUCKET_BINDING.trim();
+    if (!explicitDefault || !BINDING_NAME_REGEX.test(explicitDefault)) {
+      throw new ApiError(500, "DEFAULT_BUCKET_BINDING is not a valid R2 binding name");
+    }
+    const candidate = env[explicitDefault];
+    if (!isR2Bucket(candidate)) {
+      throw new ApiError(500, `DEFAULT_BUCKET_BINDING '${explicitDefault}' is not configured on this Worker`);
+    }
+    return candidate;
+  }
+  for (const name of DEFAULT_R2_BINDING_NAMES) {
+    const candidate = env[name];
+    if (isR2Bucket(candidate)) return candidate;
+  }
+  throw new ApiError(
+    500,
+    `Configure an R2 binding named ${DEFAULT_R2_BINDING_NAMES[0]} or ${DEFAULT_R2_BINDING_NAMES[1]}, or set DEFAULT_BUCKET_BINDING`
+  );
 }
-__name(deleteBucket, "deleteBucket");
-function toBucket(row) {
-  const publicBaseUrl = normalizeUrl(row.custom_domain) ?? normalizeUrl(row.endpoint);
-  const connectionMode = row.binding_name ? "binding" : row.endpoint || row.custom_domain ? "endpoint" : "unconfigured";
+__name(getDefaultR2Bucket, "getDefaultR2Bucket");
+function getSelectedR2Bucket(env, bindingName) {
+  if (bindingName === void 0) {
+    return getDefaultR2Bucket(env);
+  }
+  const normalized = assertValidUserBindingName(bindingName);
+  const bucket = env[normalized];
+  if (!isR2Bucket(bucket)) {
+    throw new ApiError(400, `R2 binding '${normalized}' is not configured on this Worker`);
+  }
+  return bucket;
+}
+__name(getSelectedR2Bucket, "getSelectedR2Bucket");
+function tryGetUserR2Bucket(env, candidate) {
+  if (!candidate) return null;
+  const trimmed = candidate.trim();
+  if (!trimmed || !BINDING_NAME_REGEX.test(trimmed)) {
+    return null;
+  }
+  const bucket = env[trimmed];
+  return isR2Bucket(bucket) ? bucket : null;
+}
+__name(tryGetUserR2Bucket, "tryGetUserR2Bucket");
+async function listUserR2Bindings(env, options) {
+  const shouldProbe = options?.probe ?? false;
+  const entries = Object.entries(env).filter(([, value]) => isR2Bucket(value));
+  const bindings = await Promise.all(
+    entries.map(async ([bindingName, value]) => {
+      const bucket = value;
+      if (shouldProbe) {
+        try {
+          await bucket.list({ limit: R2_PROBE_LIMIT });
+        } catch {
+          return null;
+        }
+      }
+      return {
+        id: bindingName,
+        name: BUCKET_NAMES[bindingName] ?? bindingName,
+        bindingName
+      };
+    })
+  );
+  return bindings.filter((binding) => binding !== null).sort(
+    (left, right) => bucketBindingSortRank(env, left.bindingName) - bucketBindingSortRank(env, right.bindingName) || left.bindingName.localeCompare(right.bindingName)
+  );
+}
+__name(listUserR2Bindings, "listUserR2Bindings");
+function isR2Bucket(value) {
+  return Boolean(
+    value && typeof value === "object" && "head" in value && "list" in value && "put" in value && "get" in value && "delete" in value && typeof value.head === "function" && typeof value.list === "function" && typeof value.put === "function" && typeof value.get === "function" && typeof value.delete === "function"
+  );
+}
+__name(isR2Bucket, "isR2Bucket");
+function bucketBindingSortRank(env, bindingName) {
+  const explicitDefault = env.DEFAULT_BUCKET_BINDING?.trim();
+  if (explicitDefault && bindingName === explicitDefault) return 0;
+  if (bindingName === DEFAULT_R2_BINDING_NAMES[0]) return 1;
+  if (bindingName === DEFAULT_R2_BINDING_NAMES[1]) return 2;
+  return 3;
+}
+__name(bucketBindingSortRank, "bucketBindingSortRank");
+
+// src/server/services/r2Objects.ts
+async function listR2Objects(bucket, options) {
+  const listed = await bucket.list({
+    prefix: options.prefix || void 0,
+    delimiter: options.delimiter || void 0,
+    cursor: options.cursor || void 0,
+    limit: options.limit,
+    include: ["httpMetadata"]
+  });
   return {
-    id: row.id,
-    name: row.name,
-    bindingName: row.binding_name,
-    endpoint: normalizeUrl(row.endpoint),
-    customDomain: normalizeUrl(row.custom_domain),
-    accessMode: row.access_mode,
-    sortOrder: row.sort_order,
-    publicBaseUrl,
-    connectionMode,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
+    objects: listed.objects.map((object) => {
+      const contentType = object.httpMetadata?.contentType ?? null;
+      return {
+        key: object.key,
+        size: object.size,
+        uploaded: object.uploaded?.toISOString() ?? null,
+        etag: object.etag,
+        httpEtag: object.httpEtag,
+        contentType,
+        isFolder: object.key.endsWith("/") || isDirectoryContentType(contentType)
+      };
+    }),
+    truncated: listed.truncated,
+    cursor: listed.truncated ? listed.cursor : null,
+    delimitedPrefixes: listed.delimitedPrefixes ?? []
   };
 }
-__name(toBucket, "toBucket");
+__name(listR2Objects, "listR2Objects");
+async function headR2Object(bucket, key) {
+  const object = await bucket.head(key);
+  if (!object) {
+    throw new ApiError(404, "Object not found");
+  }
+  return object;
+}
+__name(headR2Object, "headR2Object");
+async function getR2Object(bucket, key) {
+  const object = await bucket.get(key);
+  if (!object) {
+    throw new ApiError(404, "Object not found");
+  }
+  return object;
+}
+__name(getR2Object, "getR2Object");
+async function putR2Object(bucket, rawKey, body, options) {
+  const contentType = options?.contentType || guessContentType(rawKey);
+  const isFolder = contentType.split(";")[0].trim().toLowerCase() === FOLDER_CONTENT_TYPE;
+  const key = isFolder && !rawKey.endsWith("/") ? `${rawKey}/` : rawKey;
+  const written = await bucket.put(key, body, {
+    httpMetadata: { contentType },
+    customMetadata: options?.customMetadata,
+    onlyIf: options?.ifNoneMatch ? { etagDoesNotMatch: "*" } : void 0
+  });
+  if (!written) {
+    throw new ApiError(412, "Object already exists");
+  }
+  return { key, object: written };
+}
+__name(putR2Object, "putR2Object");
+async function deleteR2Object(bucket, key) {
+  await bucket.delete(key);
+}
+__name(deleteR2Object, "deleteR2Object");
+
+// src/server/services/signedLinks.ts
+async function createPrivateObjectLink(env, bucketId, key, expires, origin) {
+  const signature = await signPrivateLink(env, bucketId, key, expires);
+  const privateUrl = new URL(
+    `${BUCKETS_API_PREFIX}/${encodeURIComponent(bucketId)}/signed/${encodeKey(key)}`,
+    origin
+  );
+  privateUrl.searchParams.set("expires", String(expires));
+  privateUrl.searchParams.set("signature", signature);
+  return privateUrl.toString();
+}
+__name(createPrivateObjectLink, "createPrivateObjectLink");
+async function signPrivateLink(env, bucketId, key, expires) {
+  if (!env.PRIVATE_LINK_SECRET || env.PRIVATE_LINK_SECRET.startsWith("replace-with")) {
+    throw new ApiError(500, "PRIVATE_LINK_SECRET must be configured before generating private links");
+  }
+  return hmacSha256Base64Url(env.PRIVATE_LINK_SECRET, `${bucketId}:${key}:${expires}`);
+}
+__name(signPrivateLink, "signPrivateLink");
+async function verifyPrivateLink(env, bucketId, key, expires, signature) {
+  const nowSeconds = Math.floor(Date.now() / 1e3);
+  if (!Number.isInteger(expires) || expires < nowSeconds) {
+    throw new ApiError(401, "Private link has expired");
+  }
+  const expected = await signPrivateLink(env, bucketId, key, expires);
+  if (!constantTimeEqual(signature, expected)) {
+    throw new ApiError(401, "Invalid private link signature");
+  }
+}
+__name(verifyPrivateLink, "verifyPrivateLink");
+
+// src/server/modules/buckets/validator.ts
+var ACCESS_MODE_SET = new Set(ACCESS_MODES);
 function parseBucketInput(input) {
   const name = trimToNull(input.name);
   if (!name) {
@@ -2354,7 +2634,7 @@ function parseBucketInput(input) {
   }
   return {
     name,
-    bindingName: normalizeBindingName(input.bindingName),
+    bindingName: normalizeOptionalBindingName(input.bindingName),
     endpoint: normalizeUrl(input.endpoint),
     customDomain: normalizeUrl(input.customDomain),
     accessMode: normalizeAccessMode(input.accessMode ?? DEFAULT_BUCKET_ACCESS_MODE),
@@ -2371,7 +2651,7 @@ function parseBucketPatchInput(input) {
     }
     patch.name = name;
   }
-  if ("bindingName" in input) patch.bindingName = normalizeBindingName(input.bindingName);
+  if ("bindingName" in input) patch.bindingName = normalizeOptionalBindingName(input.bindingName);
   if ("endpoint" in input) patch.endpoint = normalizeUrl(input.endpoint);
   if ("customDomain" in input) patch.customDomain = normalizeUrl(input.customDomain);
   if ("accessMode" in input) patch.accessMode = normalizeAccessMode(input.accessMode);
@@ -2379,15 +2659,27 @@ function parseBucketPatchInput(input) {
   return patch;
 }
 __name(parseBucketPatchInput, "parseBucketPatchInput");
-function normalizeBindingName(value) {
+function normalizeUrl(value) {
+  const raw2 = trimToNull(value);
+  if (!raw2) return null;
+  const withProtocol = /^https?:\/\//i.test(raw2) ? raw2 : `https://${raw2}`;
+  try {
+    const url = new URL(withProtocol);
+    url.pathname = url.pathname.replace(/\/+$/, "");
+    url.search = "";
+    url.hash = "";
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    throw new ApiError(400, "URL fields must be valid URLs or domains");
+  }
+}
+__name(normalizeUrl, "normalizeUrl");
+function normalizeOptionalBindingName(value) {
   const binding = trimToNull(value);
   if (!binding) return null;
-  if (!BINDING_NAME_REGEX.test(binding)) {
-    throw new ApiError(400, "Binding name must be a valid R2 binding name (letters, digits, underscores)");
-  }
-  return binding;
+  return assertValidUserBindingName(binding);
 }
-__name(normalizeBindingName, "normalizeBindingName");
+__name(normalizeOptionalBindingName, "normalizeOptionalBindingName");
 function normalizeAccessMode(value) {
   if (typeof value !== "string" || !ACCESS_MODE_SET.has(value)) {
     throw new ApiError(400, "Access mode must be public, private, or signed-link");
@@ -2404,244 +2696,152 @@ function normalizeSortOrder(value) {
   return number;
 }
 __name(normalizeSortOrder, "normalizeSortOrder");
-function normalizeUrl(value) {
-  const raw2 = trimToNull(value);
-  if (!raw2) return null;
-  const withProtocol = /^https?:\/\//i.test(raw2) ? raw2 : `https://${raw2}`;
-  try {
-    const url = new URL(withProtocol);
-    url.pathname = url.pathname.replace(/\/+$/, "");
-    url.search = "";
-    url.hash = "";
-    return url.toString().replace(/\/+$/, "");
-  } catch {
-    throw new ApiError(400, "URL fields must be valid URLs or domains");
-  }
-}
-__name(normalizeUrl, "normalizeUrl");
 
-// src/server/utils/crypto.ts
-async function hmacSha256Base64Url(secretValue, payload) {
-  const encoder = new TextEncoder();
-  const secret = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secretValue),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const signature = await crypto.subtle.sign("HMAC", secret, encoder.encode(payload));
-  return base64Url(signature);
+// src/server/modules/buckets/repository.ts
+async function listBucketRecords(db) {
+  const result = await db.prepare("SELECT * FROM buckets ORDER BY sort_order ASC, name COLLATE NOCASE ASC").all();
+  return (result.results ?? []).map(toBucket);
 }
-__name(hmacSha256Base64Url, "hmacSha256Base64Url");
-function constantTimeEqual(left, right) {
-  if (left.length !== right.length) return false;
-  let result = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    result |= left.charCodeAt(index) ^ right.charCodeAt(index);
+__name(listBucketRecords, "listBucketRecords");
+async function getBucketRecord(db, id) {
+  const row = await db.prepare("SELECT * FROM buckets WHERE id = ?").bind(id).first();
+  if (!row) {
+    throw new ApiError(404, "Bucket not found");
   }
-  return result === 0;
+  return toBucket(row);
 }
-__name(constantTimeEqual, "constantTimeEqual");
-function base64Url(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+__name(getBucketRecord, "getBucketRecord");
+async function createBucketRecord(db, input) {
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const id = crypto.randomUUID();
+  await db.prepare(
+    `INSERT INTO buckets (id, name, binding_name, endpoint, custom_domain, access_mode, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id,
+    input.name,
+    input.bindingName,
+    input.endpoint,
+    input.customDomain,
+    input.accessMode,
+    input.sortOrder,
+    now,
+    now
+  ).run();
+  return getBucketRecord(db, id);
 }
-__name(base64Url, "base64Url");
+__name(createBucketRecord, "createBucketRecord");
+async function updateBucketRecord(db, bucketId, patch) {
+  const current = await getBucketRecord(db, bucketId);
+  const next = { ...current, ...patch };
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  await db.prepare(
+    `UPDATE buckets
+       SET name = ?, binding_name = ?, endpoint = ?, custom_domain = ?, access_mode = ?, sort_order = ?, updated_at = ?
+       WHERE id = ?`
+  ).bind(
+    next.name,
+    next.bindingName,
+    next.endpoint,
+    next.customDomain,
+    next.accessMode,
+    next.sortOrder,
+    now,
+    bucketId
+  ).run();
+  return getBucketRecord(db, bucketId);
+}
+__name(updateBucketRecord, "updateBucketRecord");
+async function deleteBucketRecord(db, bucketId) {
+  await getBucketRecord(db, bucketId);
+  await db.prepare("DELETE FROM buckets WHERE id = ?").bind(bucketId).run();
+}
+__name(deleteBucketRecord, "deleteBucketRecord");
+function toBucket(row) {
+  const endpoint = normalizeUrl(row.endpoint);
+  const customDomain = normalizeUrl(row.custom_domain);
+  const publicBaseUrl = customDomain ?? endpoint;
+  const connectionMode = row.binding_name ? "binding" : endpoint || customDomain ? "endpoint" : "unconfigured";
+  return {
+    id: row.id,
+    name: row.name,
+    bindingName: row.binding_name,
+    endpoint,
+    customDomain,
+    accessMode: row.access_mode,
+    sortOrder: row.sort_order,
+    publicBaseUrl,
+    connectionMode,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+__name(toBucket, "toBucket");
 
-// src/server/utils/objectKeys.ts
-function sanitizeObjectKey(value) {
-  const key = value.replace(/^\/+/, "").trim();
-  if (!key || key === "." || key.includes("..")) {
-    throw new ApiError(400, "Object key is invalid");
-  }
-  return key;
-}
-__name(sanitizeObjectKey, "sanitizeObjectKey");
-
-// src/server/services/privateLinks.ts
-async function createPrivateObjectLink(env, bucketId, key, expires, origin) {
-  const signature = await signPrivateLink(env, bucketId, key, expires);
-  const privateUrl = new URL(`/api/buckets/${encodeURIComponent(bucketId)}/signed/${encodeKey(key)}`, origin);
-  privateUrl.searchParams.set("expires", String(expires));
-  privateUrl.searchParams.set("signature", signature);
-  return privateUrl.toString();
-}
-__name(createPrivateObjectLink, "createPrivateObjectLink");
-async function signPrivateLink(env, bucketId, key, expires) {
-  if (!env.PRIVATE_LINK_SECRET || env.PRIVATE_LINK_SECRET.startsWith("replace-with")) {
-    throw new ApiError(500, "PRIVATE_LINK_SECRET must be configured before generating private links");
-  }
-  return hmacSha256Base64Url(env.PRIVATE_LINK_SECRET, `${bucketId}:${key}:${expires}`);
-}
-__name(signPrivateLink, "signPrivateLink");
-
-// src/server/generated/bucketNames.ts
-var BUCKET_NAMES = {
-  "BUCKET_A": "shottr-bucket",
-  "BUCKET_B": "mine"
-};
-
-// src/server/services/r2Buckets.ts
-function getBoundBucket(env, bucket) {
-  if (!bucket.bindingName) {
-    throw new ApiError(400, "This bucket needs a Worker R2 binding for file operations");
-  }
-  const binding = env[bucket.bindingName];
-  if (!isR2Bucket(binding)) {
-    throw new ApiError(400, `R2 binding '${bucket.bindingName}' is not configured on this Worker`);
-  }
-  return binding;
-}
-__name(getBoundBucket, "getBoundBucket");
-function getDefaultEndpointBucket(env) {
-  const bucket = env[DEFAULT_R2_BINDING_NAMES[0]] ?? env[DEFAULT_R2_BINDING_NAMES[1]];
-  if (!isR2Bucket(bucket)) {
-    throw new ApiError(500, `Configure an R2 binding named ${DEFAULT_R2_BINDING_NAMES[0]} or ${DEFAULT_R2_BINDING_NAMES[1]} for endpoint mode`);
-  }
-  return bucket;
-}
-__name(getDefaultEndpointBucket, "getDefaultEndpointBucket");
-function getSelectedEndpointBucket(env, bucketBindingName) {
-  const bindingName = normalizeBucketBindingName(bucketBindingName);
-  if (!bindingName) return getDefaultEndpointBucket(env);
-  const bucket = getEndpointBucketBinding(env, bindingName);
-  if (!bucket) {
-    throw new ApiError(400, `R2 binding '${bindingName}' is not configured on this Worker`);
-  }
-  return bucket;
-}
-__name(getSelectedEndpointBucket, "getSelectedEndpointBucket");
-function getEndpointBucketBinding(env, bucketBindingName) {
-  const bindingName = normalizeBucketBindingName(bucketBindingName);
-  if (!bindingName) return null;
-  const bucket = env[bindingName];
-  return isR2Bucket(bucket) ? bucket : null;
-}
-__name(getEndpointBucketBinding, "getEndpointBucketBinding");
-async function listEndpointBucketBindings(env) {
-  const bindings = await Promise.all(
-    Object.entries(env).map(async ([bindingName, value]) => {
-      if (!isR2Bucket(value)) return null;
-      try {
-        await value.list({ limit: R2_PROBE_LIMIT });
-        return {
-          id: bindingName,
-          // Friendly label is the real bucket_name from wrangler.jsonc; the
-          // binding name stays the stable identifier used in URLs.
-          name: BUCKET_NAMES[bindingName] ?? bindingName,
-          bindingName
-        };
-      } catch {
-        return null;
-      }
-    })
-  );
-  return bindings.filter((binding) => binding !== null).sort((left, right) => bucketBindingSortRank(left.bindingName) - bucketBindingSortRank(right.bindingName) || left.bindingName.localeCompare(right.bindingName));
-}
-__name(listEndpointBucketBindings, "listEndpointBucketBindings");
-function isR2Bucket(value) {
-  return Boolean(
-    value && typeof value === "object" && "head" in value && "list" in value && "put" in value && "get" in value && "delete" in value && typeof value.head === "function" && typeof value.list === "function" && typeof value.put === "function" && typeof value.get === "function" && typeof value.delete === "function"
-  );
-}
-__name(isR2Bucket, "isR2Bucket");
-function normalizeBucketBindingName(value) {
-  if (!value) return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (!BINDING_NAME_REGEX.test(trimmed)) {
-    throw new ApiError(400, "bucketId must be a valid R2 binding name (letters, digits, underscores)");
-  }
-  return trimmed;
-}
-__name(normalizeBucketBindingName, "normalizeBucketBindingName");
-function bucketBindingSortRank(bindingName) {
-  if (bindingName === DEFAULT_R2_BINDING_NAMES[0]) return 0;
-  if (bindingName === DEFAULT_R2_BINDING_NAMES[1]) return 1;
-  return 2;
-}
-__name(bucketBindingSortRank, "bucketBindingSortRank");
-
-// src/server/utils/http.ts
-async function readJsonBody(c) {
-  try {
-    return await c.req.json();
-  } catch {
-    throw new ApiError(400, "Expected a JSON request body");
-  }
-}
-__name(readJsonBody, "readJsonBody");
-
-// src/server/controllers/adminController.ts
+// src/server/modules/buckets/handlers.ts
 var nowInSeconds = /* @__PURE__ */ __name(() => Math.floor(Date.now() / 1e3), "nowInSeconds");
 var bucketIdParam = /* @__PURE__ */ __name((c) => c.req.param("bucketId") ?? "", "bucketIdParam");
-var objectKeyParam = /* @__PURE__ */ __name((c) => sanitizeObjectKey(c.req.param("key") ?? ""), "objectKeyParam");
+var objectKeyParam = /* @__PURE__ */ __name((c) => resolveObjectKeyFromRequest(c, c.req.param("key") ?? ""), "objectKeyParam");
 async function listBucketsHandler(c) {
-  return c.json(await listBuckets(c.env));
+  return c.json(await listBucketRecords(getRequiredDb(c)));
 }
 __name(listBucketsHandler, "listBucketsHandler");
 async function createBucketHandler(c) {
-  const bucket = await createBucket(c.env, await readJsonBody(c));
+  const input = parseBucketInput(await readJsonObject(c));
+  const bucket = await createBucketRecord(getRequiredDb(c), input);
   return c.json(bucket, 201);
 }
 __name(createBucketHandler, "createBucketHandler");
 async function updateBucketHandler(c) {
-  const input = await readJsonBody(c);
-  return c.json(await updateBucket(c.env, bucketIdParam(c), input));
+  const patch = parseBucketPatchInput(await readJsonObject(c));
+  return c.json(await updateBucketRecord(getRequiredDb(c), bucketIdParam(c), patch));
 }
 __name(updateBucketHandler, "updateBucketHandler");
 async function deleteBucketHandler(c) {
-  await deleteBucket(c.env, bucketIdParam(c));
+  await deleteBucketRecord(getRequiredDb(c), bucketIdParam(c));
   return c.json({ ok: true });
 }
 __name(deleteBucketHandler, "deleteBucketHandler");
-async function listObjectsHandler(c) {
-  const bucket = await getBucket(c.env, bucketIdParam(c));
-  const r2 = getBoundBucket(c.env, bucket);
+async function listBucketObjectsHandler(c) {
+  const bucket = await getBucketRecord(getRequiredDb(c), bucketIdParam(c));
+  const r2 = getBoundR2Bucket(c.env, bucket);
   const limit = clampNumber(
-    Number(c.req.query("limit") ?? DEFAULT_OBJECT_LIST_LIMIT),
+    Number(c.req.query("limit") ?? DEFAULT_ADMIN_LIST_LIMIT),
     MIN_OBJECT_LIST_LIMIT,
     MAX_OBJECT_LIST_LIMIT
   );
-  const listed = await r2.list({
+  const listed = await listR2Objects(r2, {
     prefix: c.req.query("prefix") ?? void 0,
     cursor: c.req.query("cursor") ?? void 0,
-    limit,
-    include: ["httpMetadata"]
+    limit
   });
   return c.json({
-    objects: listed.objects.map((object) => {
-      const contentType = object.httpMetadata?.contentType ?? null;
-      return {
-        key: object.key,
-        size: object.size,
-        uploaded: object.uploaded?.toISOString() ?? null,
-        etag: object.etag,
-        publicUrl: bucket.publicBaseUrl ? joinUrl(bucket.publicBaseUrl, object.key) : null,
-        contentType,
-        isFolder: object.key.endsWith("/") || isDirectoryContentType(contentType)
-      };
-    }),
+    objects: listed.objects.map((object) => ({
+      key: object.key,
+      size: object.size,
+      uploaded: object.uploaded,
+      etag: object.etag,
+      publicUrl: bucket.publicBaseUrl ? joinUrl(bucket.publicBaseUrl, object.key) : null,
+      contentType: object.contentType,
+      isFolder: object.isFolder
+    })),
     truncated: listed.truncated,
-    cursor: listed.truncated ? listed.cursor : null
+    cursor: listed.cursor
   });
 }
-__name(listObjectsHandler, "listObjectsHandler");
-async function uploadObjectHandler(c) {
-  const bucket = await getBucket(c.env, bucketIdParam(c));
-  const r2 = getBoundBucket(c.env, bucket);
+__name(listBucketObjectsHandler, "listBucketObjectsHandler");
+async function uploadBucketObjectHandler(c) {
+  const bucket = await getBucketRecord(getRequiredDb(c), bucketIdParam(c));
+  const r2 = getBoundR2Bucket(c.env, bucket);
   const form = await c.req.raw.formData();
   const file = form.get("file");
   if (!isFile(file)) {
     throw new ApiError(400, "Expected a multipart file field named 'file'");
   }
   const requestedKey = trimToNull(form.get("key"));
-  const key = sanitizeObjectKey(requestedKey ?? file.name);
-  await r2.put(key, file.stream(), {
-    httpMetadata: { contentType: file.type || void 0 },
+  const rawKey = sanitizeObjectKey(requestedKey ?? file.name);
+  const { key } = await putR2Object(r2, rawKey, file.stream(), {
+    contentType: file.type || void 0,
     customMetadata: { originalName: file.name }
   });
   return c.json(
@@ -2652,17 +2852,17 @@ async function uploadObjectHandler(c) {
     201
   );
 }
-__name(uploadObjectHandler, "uploadObjectHandler");
-async function deleteObjectHandler(c) {
-  const bucket = await getBucket(c.env, bucketIdParam(c));
-  const r2 = getBoundBucket(c.env, bucket);
-  await r2.delete(objectKeyParam(c));
+__name(uploadBucketObjectHandler, "uploadBucketObjectHandler");
+async function deleteBucketObjectHandler(c) {
+  const bucket = await getBucketRecord(getRequiredDb(c), bucketIdParam(c));
+  const r2 = getBoundR2Bucket(c.env, bucket);
+  await deleteR2Object(r2, objectKeyParam(c));
   return c.json({ ok: true });
 }
-__name(deleteObjectHandler, "deleteObjectHandler");
+__name(deleteBucketObjectHandler, "deleteBucketObjectHandler");
 async function createPrivateLinkHandler(c) {
-  const bucket = await getBucket(c.env, bucketIdParam(c));
-  getBoundBucket(c.env, bucket);
+  const bucket = await getBucketRecord(getRequiredDb(c), bucketIdParam(c));
+  getBoundR2Bucket(c.env, bucket);
   const key = objectKeyParam(c);
   const ttlSeconds = clampNumber(
     Number(c.req.query("expires") ?? DEFAULT_PRIVATE_LINK_TTL_SECONDS),
@@ -2670,7 +2870,13 @@ async function createPrivateLinkHandler(c) {
     MAX_PRIVATE_LINK_TTL_SECONDS
   );
   const expires = nowInSeconds() + ttlSeconds;
-  const privateUrl = await createPrivateObjectLink(c.env, bucket.id, key, expires, new URL(c.req.url).origin);
+  const privateUrl = await createPrivateObjectLink(
+    c.env,
+    bucket.id,
+    key,
+    expires,
+    new URL(c.req.url).origin
+  );
   return c.json({
     url: privateUrl,
     expiresAt: new Date(expires * 1e3).toISOString()
@@ -2678,254 +2884,197 @@ async function createPrivateLinkHandler(c) {
 }
 __name(createPrivateLinkHandler, "createPrivateLinkHandler");
 async function getSignedObjectHandler(c) {
-  const bucket = await getBucket(c.env, bucketIdParam(c));
-  const r2 = getBoundBucket(c.env, bucket);
+  const bucket = await getBucketRecord(getRequiredDb(c), bucketIdParam(c));
+  const r2 = getBoundR2Bucket(c.env, bucket);
   const key = objectKeyParam(c);
   const expires = Number(c.req.query("expires"));
   const signature = c.req.query("signature") ?? "";
-  if (!Number.isInteger(expires) || expires < nowInSeconds()) {
-    throw new ApiError(401, "Private link has expired");
-  }
-  const expected = await signPrivateLink(c.env, bucket.id, key, expires);
-  if (!constantTimeEqual(signature, expected)) {
-    throw new ApiError(401, "Invalid private link signature");
-  }
-  const object = await r2.get(key);
-  if (!object) {
-    throw new ApiError(404, "Object not found");
-  }
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("etag", object.httpEtag);
-  headers.set("cache-control", SIGNED_OBJECT_CACHE_CONTROL);
-  return new Response(object.body, { headers });
+  await verifyPrivateLink(c.env, bucket.id, key, expires, signature);
+  const object = await getR2Object(r2, key);
+  return buildObjectGetResponse(object, key, { cacheControl: SIGNED_OBJECT_CACHE_CONTROL });
 }
 __name(getSignedObjectHandler, "getSignedObjectHandler");
 
-// src/server/middleware/auth.ts
-function requireApiKey(request, env, missingSecretMessage) {
-  if (!env.AUTH_KEY_SECRET) {
-    throw new ApiError(500, missingSecretMessage);
-  }
-  const provided = request.headers.get(API_KEY_HEADER) ?? "";
-  if (!constantTimeEqual(provided, env.AUTH_KEY_SECRET)) {
-    throw new ApiError(401, "Unauthorized");
-  }
-}
-__name(requireApiKey, "requireApiKey");
-var adminAuth = /* @__PURE__ */ __name(async (c, next) => {
-  requireApiKey(c.req.raw, c.env, "AUTH_KEY_SECRET must be configured before using the admin API");
-  await next();
-}, "adminAuth");
-var endpointAuth = /* @__PURE__ */ __name(async (c, next) => {
-  requireApiKey(c.req.raw, c.env, "AUTH_KEY_SECRET must be configured on this endpoint Worker");
-  await next();
-}, "endpointAuth");
+// src/server/modules/buckets/routes.ts
+var bucketsRoutes = new Hono2({ strict: false });
+bucketsRoutes.get("/:bucketId/signed/:key{.+}", requireDb, getSignedObjectHandler);
+bucketsRoutes.use("*", requireAuth, requireDb);
+bucketsRoutes.get("/", listBucketsHandler);
+bucketsRoutes.post("/", createBucketHandler);
+bucketsRoutes.patch("/:bucketId", updateBucketHandler);
+bucketsRoutes.delete("/:bucketId", deleteBucketHandler);
+bucketsRoutes.get("/:bucketId/objects", listBucketObjectsHandler);
+bucketsRoutes.post("/:bucketId/upload", uploadBucketObjectHandler);
+bucketsRoutes.delete("/:bucketId/objects/:key{.+}", deleteBucketObjectHandler);
+bucketsRoutes.get("/:bucketId/private-link/:key{.+}", createPrivateLinkHandler);
 
-// src/server/routes/admin.ts
-var adminRoutes = new Hono2({ strict: false });
-adminRoutes.onError((error, c) => {
-  const { status, message } = normalizeError(error);
-  const response = c.json({ error: message }, status);
-  applyCorsHeaders(response.headers, c.req.header("Origin"));
-  return response;
-});
-adminRoutes.use("*", corsMiddleware);
-adminRoutes.get("/buckets/:bucketId/signed/:key{.+}", getSignedObjectHandler);
-adminRoutes.use("*", adminAuth);
-adminRoutes.get("/buckets", listBucketsHandler);
-adminRoutes.post("/buckets", createBucketHandler);
-adminRoutes.patch("/buckets/:bucketId", updateBucketHandler);
-adminRoutes.delete("/buckets/:bucketId", deleteBucketHandler);
-adminRoutes.get("/buckets/:bucketId/objects", listObjectsHandler);
-adminRoutes.post("/buckets/:bucketId/upload", uploadObjectHandler);
-adminRoutes.delete("/buckets/:bucketId/objects/:key{.+}", deleteObjectHandler);
-adminRoutes.get("/buckets/:bucketId/private-link/:key{.+}", createPrivateLinkHandler);
-adminRoutes.all("*", () => {
-  throw new ApiError(404, "API route not found");
-});
-
-// src/server/controllers/endpointController.ts
-function resolveBucket(c) {
-  return getSelectedEndpointBucket(c.env, c.req.param("bindingName") ?? null);
-}
-__name(resolveBucket, "resolveBucket");
-function objectKeyParam2(c) {
-  const key = sanitizeObjectKey(c.req.param("key") ?? "");
-  return new URL(c.req.url).pathname.endsWith("/") && !key.endsWith("/") ? `${key}/` : key;
-}
-__name(objectKeyParam2, "objectKeyParam");
-async function listBindingsHandler(c) {
-  return c.json(await listEndpointBucketBindings(c.env));
-}
-__name(listBindingsHandler, "listBindingsHandler");
-function healthCheckHandler(c) {
-  return c.text(HEALTH_CHECK_MESSAGE);
-}
-__name(healthCheckHandler, "healthCheckHandler");
-async function listObjectsHandler2(c) {
-  const bucket = resolveBucket(c);
-  const listed = await bucket.list({
-    cursor: c.req.query("cursor") ?? void 0,
-    include: ["httpMetadata"]
-  });
-  return c.json({
-    objects: listed.objects.map((object) => {
-      const contentType = object.httpMetadata?.contentType ?? null;
-      return {
-        key: object.key,
-        size: object.size,
-        uploaded: object.uploaded,
-        etag: object.etag,
-        httpEtag: object.httpEtag,
-        contentType,
-        isFolder: object.key.endsWith("/") || isDirectoryContentType(contentType)
-      };
-    }),
-    truncated: listed.truncated,
-    cursor: listed.truncated ? listed.cursor : void 0
-  });
-}
-__name(listObjectsHandler2, "listObjectsHandler");
-async function headObjectHandler(c) {
-  const bucket = resolveBucket(c);
-  const object = await bucket.head(objectKeyParam2(c));
-  if (!object) throw new ApiError(404, "Object not found");
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("etag", object.httpEtag);
-  return new Response(null, { status: 200, headers });
-}
-__name(headObjectHandler, "headObjectHandler");
-async function headPublicAliasHandler(c) {
-  const { bucket, key } = resolvePublicAlias(c);
-  const object = await bucket.head(key);
-  if (!object) throw new ApiError(404, "Object not found");
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("etag", object.httpEtag);
-  return new Response(null, { status: 200, headers });
-}
-__name(headPublicAliasHandler, "headPublicAliasHandler");
-async function getObjectHandler(c) {
-  const bucket = resolveBucket(c);
-  const key = objectKeyParam2(c);
-  const object = await bucket.get(key);
-  if (!object) throw new ApiError(404, "Object not found");
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  if (!headers.has("content-type")) {
-    headers.set("content-type", guessContentType(key));
-  }
-  headers.set("etag", object.httpEtag);
-  return new Response(object.body, { headers });
-}
-__name(getObjectHandler, "getObjectHandler");
-async function getPublicAliasHandler(c) {
-  const { bucket, key } = resolvePublicAlias(c);
-  const object = await bucket.get(key);
-  if (!object) throw new ApiError(404, "Object not found");
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  if (!headers.has("content-type")) {
-    headers.set("content-type", guessContentType(key));
-  }
-  headers.set("etag", object.httpEtag);
-  return new Response(object.body, { headers });
-}
-__name(getPublicAliasHandler, "getPublicAliasHandler");
-async function putObjectHandler(c) {
-  const bucket = resolveBucket(c);
-  let key = objectKeyParam2(c);
-  const contentType = c.req.header("content-type") ?? guessContentType(key);
-  if (contentType.split(";")[0].trim().toLowerCase() === FOLDER_CONTENT_TYPE && !key.endsWith("/")) {
-    key = `${key}/`;
-  }
-  await bucket.put(key, c.req.raw.body, {
-    httpMetadata: {
-      contentType
-    }
-  });
-  return c.text("Done");
-}
-__name(putObjectHandler, "putObjectHandler");
-async function deleteObjectHandler2(c) {
-  const bucket = resolveBucket(c);
-  await bucket.delete(objectKeyParam2(c));
-  return c.body(null, 204);
-}
-__name(deleteObjectHandler2, "deleteObjectHandler");
+// src/server/modules/cdn/handlers.ts
 function resolvePublicAlias(c) {
-  const bindingName = c.req.param("bindingName") ?? null;
+  const bindingSegment = c.req.param("bindingName") ?? null;
   const routeKey = c.req.param("key") ?? "";
-  const explicitBucket = bindingName ? getEndpointBucketBinding(c.env, bindingName) : null;
+  const explicitBucket = tryGetUserR2Bucket(c.env, bindingSegment);
   if (explicitBucket) {
     return {
       bucket: explicitBucket,
-      key: sanitizeObjectKey(routeKey)
+      key: resolveObjectKeyFromRequest(c, routeKey)
     };
   }
+  const fullKey = bindingSegment ? `${bindingSegment}/${routeKey}` : routeKey;
   return {
-    bucket: getSelectedEndpointBucket(c.env, null),
-    key: sanitizeObjectKey(bindingName ? `${bindingName}/${routeKey}` : routeKey)
+    bucket: getDefaultR2Bucket(c.env),
+    key: resolveObjectKeyFromRequest(c, fullKey)
   };
 }
 __name(resolvePublicAlias, "resolvePublicAlias");
-
-// src/server/routes/endpoint.ts
-function defineBucketRoutes(app2) {
-  app2.get("/", healthCheckHandler);
-  app2.patch("/", endpointAuth, listObjectsHandler2);
-  app2.get("/:key{.+}", getObjectHandler);
-  app2.on("HEAD", "/:key{.+}", endpointAuth, headObjectHandler);
-  app2.put("/:key{.+}", endpointAuth, putObjectHandler);
-  app2.delete("/:key{.+}", endpointAuth, deleteObjectHandler2);
+async function getOrHeadCdnObjectHandler(c) {
+  const { bucket, key } = resolvePublicAlias(c);
+  if (c.req.method === "HEAD") {
+    const object2 = await headR2Object(bucket, key);
+    return buildObjectHeadResponse(object2);
+  }
+  const object = await getR2Object(bucket, key);
+  return buildObjectGetResponse(object, key);
 }
-__name(defineBucketRoutes, "defineBucketRoutes");
-var endpointRoutes = new Hono2({ strict: false });
-endpointRoutes.onError((error, c) => {
-  const { status, message } = normalizeError(error);
-  const response = c.text(message, status);
-  applyCorsHeaders(response.headers, c.req.header("Origin"));
-  return response;
-});
-endpointRoutes.use("*", corsMiddleware);
-endpointRoutes.get("/bindings", endpointAuth, listBindingsHandler);
-var bucketScopedRoutes = new Hono2({ strict: false });
-defineBucketRoutes(bucketScopedRoutes);
-endpointRoutes.route(BUCKET_SCOPE_BASE, bucketScopedRoutes);
-defineBucketRoutes(endpointRoutes);
-endpointRoutes.all("*", () => {
-  throw new ApiError(404, "Endpoint route not found");
+__name(getOrHeadCdnObjectHandler, "getOrHeadCdnObjectHandler");
+
+// src/server/modules/cdn/routes.ts
+var cdnRoutes = new Hono2({ strict: false });
+cdnRoutes.get("/:bindingName/:key{.+}", getOrHeadCdnObjectHandler);
+cdnRoutes.get("/:key{.+}", getOrHeadCdnObjectHandler);
+
+// src/server/modules/health/routes.ts
+var healthRoutes = new Hono2({ strict: false });
+healthRoutes.get("/", (c) => c.text(HEALTH_CHECK_MESSAGE));
+healthRoutes.get(HEALTHZ_PATH, async (c) => {
+  const hasDb = Boolean(c.env.DB);
+  if (hasDb && c.req.query("probe") === "true") {
+    await c.env.DB.prepare("SELECT 1").first();
+  }
+  return c.json({ ok: true, db: hasDb });
 });
 
-// src/server/routes/publicAlias.ts
-var publicAliasRoutes = new Hono2({ strict: false });
-publicAliasRoutes.onError((error, c) => {
-  const { status, message } = normalizeError(error);
-  const response = c.text(message, status);
-  applyCorsHeaders(response.headers, c.req.header("Origin"));
-  return response;
-});
-publicAliasRoutes.use("*", corsMiddleware);
-publicAliasRoutes.get("/:bindingName/:key{.+}", getPublicAliasHandler);
-publicAliasRoutes.on("HEAD", "/:bindingName/:key{.+}", headPublicAliasHandler);
-publicAliasRoutes.get("/:key{.+}", getPublicAliasHandler);
-publicAliasRoutes.on("HEAD", "/:key{.+}", headPublicAliasHandler);
+// src/server/modules/r2/handlers.ts
+function resolveBucket(c) {
+  return getSelectedR2Bucket(c.env, c.req.param("bindingName"));
+}
+__name(resolveBucket, "resolveBucket");
+function resolveKey(c) {
+  return resolveObjectKeyFromRequest(c, c.req.param("key") ?? "");
+}
+__name(resolveKey, "resolveKey");
+async function listBindingsHandler(c) {
+  const probe = c.req.query("probe") === "true";
+  return c.json(await listUserR2Bindings(c.env, { probe }));
+}
+__name(listBindingsHandler, "listBindingsHandler");
+function healthCheckHandler(c) {
+  const bindingName = c.req.param("bindingName");
+  if (bindingName !== void 0) {
+    getSelectedR2Bucket(c.env, bindingName);
+  }
+  return c.text(HEALTH_CHECK_MESSAGE);
+}
+__name(healthCheckHandler, "healthCheckHandler");
+async function listObjectsHandler(c) {
+  const bucket = resolveBucket(c);
+  const limitParam = c.req.query("limit");
+  const limit = limitParam ? clampNumber(Number(limitParam), MIN_OBJECT_LIST_LIMIT, MAX_OBJECT_LIST_LIMIT) : DEFAULT_R2_LIST_LIMIT;
+  const listed = await listR2Objects(bucket, {
+    prefix: c.req.query("prefix") ?? void 0,
+    delimiter: c.req.query("delimiter") ?? void 0,
+    cursor: c.req.query("cursor") ?? void 0,
+    limit
+  });
+  return c.json({
+    objects: listed.objects,
+    truncated: listed.truncated,
+    cursor: listed.truncated ? listed.cursor : void 0,
+    ...listed.delimitedPrefixes.length > 0 ? { delimitedPrefixes: listed.delimitedPrefixes } : {}
+  });
+}
+__name(listObjectsHandler, "listObjectsHandler");
+async function getOrHeadObjectHandler(c) {
+  if (c.req.method === "HEAD") {
+    assertAuthorized(c);
+    const object2 = await headR2Object(resolveBucket(c), resolveKey(c));
+    return buildObjectHeadResponse(object2);
+  }
+  const key = resolveKey(c);
+  const object = await getR2Object(resolveBucket(c), key);
+  return buildObjectGetResponse(object, key);
+}
+__name(getOrHeadObjectHandler, "getOrHeadObjectHandler");
+async function putObjectHandler(c) {
+  const bucket = resolveBucket(c);
+  const rawKey = resolveKey(c);
+  const ifNoneMatch = c.req.header("if-none-match")?.trim() === "*";
+  const { key, object } = await putR2Object(bucket, rawKey, c.req.raw.body, {
+    contentType: c.req.header("content-type"),
+    ifNoneMatch
+  });
+  const accept = c.req.header("accept")?.toLowerCase() ?? "";
+  if (accept.includes("application/json")) {
+    return c.json(
+      {
+        key,
+        size: object.size,
+        etag: object.etag,
+        httpEtag: object.httpEtag,
+        uploaded: object.uploaded?.toISOString() ?? null,
+        contentType: object.httpMetadata?.contentType ?? null
+      },
+      200
+    );
+  }
+  return c.text("Done");
+}
+__name(putObjectHandler, "putObjectHandler");
+async function deleteObjectHandler(c) {
+  await deleteR2Object(resolveBucket(c), resolveKey(c));
+  return c.body(null, 204);
+}
+__name(deleteObjectHandler, "deleteObjectHandler");
+
+// src/server/modules/r2/routes.ts
+function defineBucketObjectRoutes(app2) {
+  app2.get("/", healthCheckHandler);
+  app2.patch("/", requireAuth, listObjectsHandler);
+  app2.get("/:key{.+}", getOrHeadObjectHandler);
+  app2.put("/:key{.+}", requireAuth, putObjectHandler);
+  app2.delete("/:key{.+}", requireAuth, deleteObjectHandler);
+}
+__name(defineBucketObjectRoutes, "defineBucketObjectRoutes");
+var r2Routes = new Hono2({ strict: false });
+r2Routes.get("/bindings", requireAuth, listBindingsHandler);
+var scopedBucketRoutes = new Hono2({ strict: false });
+defineBucketObjectRoutes(scopedBucketRoutes);
+r2Routes.route(BUCKET_SCOPE_BASE, scopedBucketRoutes);
+defineBucketObjectRoutes(r2Routes);
 
 // src/server/app.ts
+function expectsJsonError(pathname) {
+  if (pathname === HEALTHZ_PATH) return true;
+  if (pathname === R2_API_PREFIX || pathname.startsWith(`${R2_API_PREFIX}/`)) return false;
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+__name(expectsJsonError, "expectsJsonError");
 var app = new Hono2({ strict: false });
 app.use("*", corsMiddleware);
 app.onError((error, c) => {
-  console.error(error);
-  const response = c.text(error instanceof Error ? error.message : "Internal Server Error", 500);
+  const { status, message } = normalizeError(error);
+  const response = expectsJsonError(c.req.path) ? c.json({ error: message }, status) : c.text(message, status);
   applyCorsHeaders(response.headers, c.req.header("Origin"));
   return response;
 });
-app.get("/", (c) => c.text(HEALTH_CHECK_MESSAGE));
-app.route(R2_API_PREFIX, endpointRoutes);
-app.route(API_PREFIX, adminRoutes);
-app.route(PUBLIC_ALIAS_PREFIX, publicAliasRoutes);
+app.notFound((c) => {
+  const response = expectsJsonError(c.req.path) ? c.json({ error: "API route not found" }, 404) : c.text("Route not found", 404);
+  applyCorsHeaders(response.headers, c.req.header("Origin"));
+  return response;
+});
+app.route("/", healthRoutes);
+app.route(R2_API_PREFIX, r2Routes);
+app.route(BUCKETS_API_PREFIX, bucketsRoutes);
+app.route(PUBLIC_ALIAS_PREFIX, cdnRoutes);
 
 // src/server/index.ts
 var index_default = {
