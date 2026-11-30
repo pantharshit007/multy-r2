@@ -33,6 +33,10 @@ CORS reflects the request `Origin` (or `*`) with methods `GET`, `HEAD`, `PUT`, `
 | `/api/r2/*` | R2 object API (bindings on this Worker) | plain text body |
 | `/api/buckets/*` | D1 bucket control plane & signed links (optional `DB`) | JSON `{ "error": "..." }` |
 | `/cdn/*` | Public read-only object aliases | plain text body |
+| `/api/{me,check,uploads,drafts,api-keys}`, `/cli/auth` | postplan-compatible publishing (optional `DB` + `DRAFTS`) | JSON `{ "error": "..." }` |
+| `/d/*` | Public, CSP-sandboxed report viewer | plain text body |
+
+The `DRAFTS` R2 binding is reserved: `/api/r2`, `/cdn`, and `/api/buckets` never read it (`400` on `/api/r2/bucket/DRAFTS`, `404` on `/cdn/DRAFTS/...`, rejected as a bucket `bindingName` or `DEFAULT_BUCKET_BINDING`).
 
 ---
 
@@ -50,7 +54,7 @@ Worker liveness.
 JSON liveness check. Pass `?probe=true` to run a `SELECT 1` query against `DB` when bound.
 
 **Auth:** none  
-**Response:** `200` `{ "ok": true, "db": true | false }`
+**Response:** `200` `{ "ok": true, "db": true | false }`; `503` `{ "ok": false, "db": true, "error": "D1 probe failed" }` when the probe fails
 
 ---
 
@@ -319,6 +323,52 @@ Fetch object using a private link.
 
 ---
 
+## Publishing (`postplan@0.0.6`-compatible)
+
+Lets the stock [`postplan`](https://www.npmjs.com/package/postplan) CLI publish HTML reports to this Worker:
+
+```bash
+POSTPLAN_API_URL=https://<your-worker> POSTPLAN_API_KEY=<key> npx postplan upload ./report.html
+```
+
+Requires the `DB` binding (with `migrations/0002_publish.sql` applied) and a private `DRAFTS` R2 binding; otherwise authenticated routes return `501`. HTML is validated on the server (same rules as postplan.dev): one file or a folder with `index.html`, up to 2 MiB total and 50 pages. Markdown and other file types are not converted.
+
+### Auth
+
+`Authorization: Bearer <key>` or `x-api-key: <key>`, where `<key>` is either:
+
+- `AUTH_KEY_SECRET` — the Worker owner; the only key that may mint or revoke API keys.
+- A minted `pp_...` publish key — publishing routes only (not `/api/r2` or `/api/buckets`).
+
+All keys share the owner account, which has the `custom-urls` flag (custom slugs).
+
+### Routes
+
+| Route | Auth | Notes |
+| --- | --- | --- |
+| `GET /cli/auth` | none | Plain-text key instructions for `postplan auth login` |
+| `GET /api/me` | key | `{ accountId, accountName, apiKeyId, apiKeyName, flags }` |
+| `POST /api/check` | key | Validate `{ html }` / `{ files }` / `{ slug }` without publishing |
+| `POST /api/uploads` | key | `{ html \| files, filename?, draftId?, slug?, description?, metadata? }` → `201` created, `200` updated/unchanged, `422` invalid |
+| `GET /api/drafts` | key | Favorites first, then most recently updated |
+| `GET /api/drafts/:ref` | key | Draft + version history (Multy extension) |
+| `GET /api/drafts/:ref/source` | optional | Current HTML pages for `postplan download` |
+| `POST /api/drafts/:ref/favorite` | key | `{ "favorite": true \| false }` |
+| `POST /api/drafts/:id/disable` | key | `{ "reason"? }`; public URLs return `404` |
+| `DELETE /api/drafts/:id` | key | Soft delete; frees the slug |
+| `POST /api/api-keys` | `AUTH_KEY_SECRET` | `{ "name"? }` → `201 { ok, apiKey: { id, name }, token }` |
+| `POST /api/api-keys/:id/revoke` | `AUTH_KEY_SECRET` | Revokes a minted key |
+
+`:ref` is a draft ID or custom slug. Identical re-uploads return the current version with `unchanged: true`.
+
+### Viewer (`/d`)
+
+`GET /d/:ref`, `/d/:ref/raw`, `/d/:ref/v/:n`, `/d/:ref/v/:n/raw`, and `/d/:ref/<page>` serve the stored HTML bytes from `DRAFTS` with `Cache-Control: no-store`, `X-Postplan-Draft-Id`, and `X-Postplan-Draft-Version`. Disabled or deleted drafts return `404` immediately. Multi-page drafts redirect to a trailing slash so relative links resolve.
+
+Static pages get `script-src 'none'`. Pages with inline scripts get `script-src 'unsafe-inline'` inside `sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox` (no `allow-same-origin`), so scripts run with an opaque origin.
+
+---
+
 ## Client usage
 
 The Pages SPA does not call a fixed origin. Each endpoint record stores:
@@ -345,7 +395,7 @@ Admin UI config (separate localStorage) uses `apiBase` + key against `/api/bucke
 
 | Secret | Used for |
 | --- | --- |
-| `AUTH_KEY_SECRET` | `x-api-key` for `/api/r2` mutations/lists and `/api` admin routes |
+| `AUTH_KEY_SECRET` | Key for `/api/r2` mutations/lists, `/api/buckets`, and publishing (owner key) |
 | `PRIVATE_LINK_SECRET` | HMAC for private link create + verify |
 
 Set with `wrangler secret put` (or `.dev.vars` locally). Do not commit values.

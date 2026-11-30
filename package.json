@@ -1,6 +1,6 @@
 {
 	"name": "multy-r2",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"private": true,
 	"type": "module",
 	"scripts": {
@@ -12,7 +12,7 @@
 		"build:worker": "pnpm gen:bindings",
 		"build:worker-bundle": "node scripts/buildWorkerBundle.mjs",
 		"typecheck": "tsc -b",
-		"test:server": "node scripts/testServer.mjs",
+		"test:server": "node scripts/testServer.mjs && node scripts/testPublish.mjs",
 		"test:seo": "node scripts/checkSeo.mjs",
 		"preview": "vite preview",
 		"deploy": "pnpm deploy:worker",
@@ -27,6 +27,7 @@
 		"@vitejs/plugin-react": "6.0.2",
 		"clsx": "2.1.1",
 		"hono": "4.12.27",
+		"parse5": "7.3.0",
 		"react": "19.2.6",
 		"react-dom": "19.2.6",
 		"tailwind-merge": "3.3.1",

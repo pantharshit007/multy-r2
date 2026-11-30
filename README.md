@@ -18,6 +18,7 @@ Each endpoint record stores `endPoint`, `apiKey`, and optional `customDomain`. T
 - Public share URLs via Worker `/cdn/...` aliases
 - Optional custom domain for generated public links
 - In-app setup guide at `/setup-guide`
+- Publish HTML reports with the stock `postplan` CLI (`POSTPLAN_API_URL=<worker> npx postplan upload ...`); see [docs/api.md](docs/api.md#publishing-postplan006-compatible)
 
 ## Local development
 
@@ -43,9 +44,11 @@ Binding names are the identifiers used in multi-bucket URLs. Friendly labels com
 ```bash
 # Configure R2 bindings in wrangler.jsonc
 # Optional: D1 control plane — binding name must be DB; then apply migrations
+# Optional: publishing — DB plus a private R2 bucket bound as DRAFTS
+#   (e.g. `wrangler r2 bucket create multy-drafts`)
 # Secrets: AUTH_KEY_SECRET (required); PRIVATE_LINK_SECRET if using private links
 pnpm deploy:worker
-pnpm migrate:deploy   # only when D1 admin/control-plane routes are enabled
+pnpm migrate:deploy   # only when D1 control-plane or publishing routes are enabled
 ```
 
 **Pages**

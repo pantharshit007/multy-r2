@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WRANGLER_PATH = resolve(ROOT, "wrangler.jsonc");
 const OUTPUT_PATH = resolve(ROOT, "src/server/generated/bucketNames.ts");
+// Keep in sync with RESERVED_R2_BINDINGS in src/server/config/constants.ts.
+const RESERVED_R2_BINDINGS = new Set(["DRAFTS"]);
 
 /** Strip `//` and block comments so JSONC parses as JSON. Ignores `//` inside strings. */
 function stripJsonComments(text) {
@@ -80,6 +82,7 @@ function main() {
 
     entries = r2Buckets
       .filter((bucket) => bucket && typeof bucket.binding === "string" && typeof bucket.bucket_name === "string")
+      .filter((bucket) => !RESERVED_R2_BINDINGS.has(bucket.binding))
       .map((bucket) => [bucket.binding, bucket.bucket_name]);
   }
 

@@ -18,6 +18,12 @@
   {
     "binding": "BUCKET_B",
     "bucket_name": "mine"
+  },
+  {
+    // Private bucket for published reports (served only via /d/*). Reserved:
+    // never reachable through /api/r2, /cdn, or /api/buckets.
+    "binding": "DRAFTS",
+    "bucket_name": "multy-drafts"
   }
   ],
   "secrets": {

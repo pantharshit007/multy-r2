@@ -36,6 +36,12 @@ The client (Pages) and server (Worker) are independent deploys.
 - `GET|HEAD /cdn/:bindingName/:key` is the public, read-only short alias for
   explicit bucket selection in multi-bucket mode (e.g. `/cdn/BUCKET_A/tmp/pfp.webp`).
   Writes/listing stay on `/api/r2`.
+- `/api/{me,check,uploads,drafts,api-keys}`, `/cli/auth`, and `/d/*` are the
+  postplan@0.0.6-compatible publishing module (`modules/publish`). It needs `DB`
+  (migration `0002_publish.sql`) and the private `DRAFTS` R2 binding, else `501`.
+  Only `AUTH_KEY_SECRET` may mint/revoke `pp_...` publish keys.
+- `DRAFTS` is a reserved binding (`RESERVED_R2_BINDINGS`): never reachable via
+  `/api/r2`, `/cdn`, or `/api/buckets`; reports are served only through `/d/*`.
 - Authenticated routes accept either `Authorization: Bearer <key>` or `x-api-key: <key>`.
 - Hono URL-decodes path params automatically; do not call `decodeURIComponent`
   on `:key`/`:bindingName` params (it would double-decode).
