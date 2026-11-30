@@ -1,4 +1,4 @@
-import { MAX_METADATA_TEXT_LENGTH } from "../../config/constants";
+import { MAX_LONG_TEXT_LENGTH, MAX_METADATA_TEXT_LENGTH } from "../../config/constants";
 import type { UploadMetadata, UploadPageInput } from "../../types";
 
 /** Trims a client string to `maxLength`, returning null for blanks and non-strings. */
@@ -36,7 +36,7 @@ export function normalizeMetadata(value: unknown): UploadMetadata {
     gitCommitSha: cleanText(metadata.gitCommitSha),
     gitCommitSubject: cleanText(metadata.gitCommitSubject),
     gitDirty: typeof metadata.gitDirty === "boolean" ? metadata.gitDirty : null,
-    ciRunUrl: cleanText(metadata.ciRunUrl, 1000),
+    ciRunUrl: cleanText(metadata.ciRunUrl, MAX_LONG_TEXT_LENGTH),
     ciActor: cleanText(metadata.ciActor),
     ciProvider: cleanText(metadata.ciProvider),
     fileSha256: cleanText(metadata.fileSha256),

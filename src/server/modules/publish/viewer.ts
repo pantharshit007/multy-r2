@@ -1,15 +1,13 @@
-import { DRAFT_VIEWER_PREFIX, PUBLISH_CACHE_CONTROL, PUBLISH_HTML_CONTENT_TYPE } from "../../config/constants";
+import {
+  DRAFT_VIEWER_PREFIX,
+  PUBLISH_CACHE_CONTROL,
+  PUBLISH_HTML_CONTENT_TYPE,
+  VERSION_NUMBER_PATTERN,
+} from "../../config/constants";
 import { ApiError } from "../../core/errors";
-import type { DraftPageRow, DraftRow, DraftVersionRow } from "../../types";
+import type { DraftPage, DraftPageRow, DraftTarget, DraftViewResult } from "../../types";
 import { findPagesByPaths, findPublicDraft, findVersionById, findVersionByNumber } from "./repository";
 
-const VERSION_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
-
-interface DraftTarget {
-  ref: string;
-  /** Decoded path segments below the draft root: `/d/<ref>` → `[]`, `/d/<ref>/` → `[""]`. */
-  segments: string[];
-}
 
 /**
  * Splits a `/d/<ref>/...` pathname into the draft ref and the segments below
@@ -31,10 +29,6 @@ export function parseDraftTarget(pathname: string): DraftTarget | null {
   if (`/${segments[0]}` !== DRAFT_VIEWER_PREFIX || !segments[1]) return null;
   return { ref: segments[1].toLowerCase(), segments: segments.slice(2) };
 }
-
-export type DraftViewResult =
-  | { kind: "redirect"; location: string }
-  | { kind: "page"; draft: DraftRow; version: DraftVersionRow; objectKey: string; hasInlineScript: boolean };
 
 /**
  * Resolves what a draft URL serves. Below the draft root, `v/<n>/` pins a
@@ -102,7 +96,7 @@ export async function resolveDraftView(
 /** Streams a resolved draft page with the publishing CSP and no-store caching. */
 export async function buildDraftPageResponse(
   drafts: R2Bucket,
-  view: Extract<DraftViewResult, { kind: "page" }>,
+  view: DraftPage,
 ): Promise<Response> {
   const object = await drafts.get(view.objectKey);
   if (!object) throw notFound();

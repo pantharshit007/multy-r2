@@ -14,6 +14,9 @@ import { sha256Hex } from "../../core/utils/crypto";
 import { newDraftId, newInternalId } from "../../core/utils/ids";
 import type {
   DraftMetadataInput,
+  PublishCapabilities,
+  ServiceResult,
+  StoreVersionInput,
   DraftRow,
   NewPageInput,
   NewVersionInput,
@@ -35,18 +38,6 @@ import {
   updateDraftMetadata,
 } from "./repository";
 import { draftPublicUrl, draftRawUrl, draftVersionUrl, normalizeSlug, slugProblem } from "./urls";
-
-interface PublishCapabilities {
-  flags: string[];
-  maxBytes: number;
-  maxPages: number;
-  customUrls: boolean;
-}
-
-export interface ServiceResult {
-  status: 200 | 201 | 422;
-  body: Record<string, unknown>;
-}
 
 /** What this principal may publish. Shared by uploads and `/api/check`. */
 function capabilitiesFor(principal: PublishPrincipal): PublishCapabilities {
@@ -155,7 +146,7 @@ export async function publishUpload(ctx: PublishRequestContext, body: Record<str
   }
 
   const requestedDraftId = cleanText(body.draftId);
-  const existingDraft = await resolveTargetDraft(ctx, slug, requestedDraftId);
+  let existingDraft = await resolveTargetDraft(ctx, slug, requestedDraftId);
   const currentVersion = existingDraft?.current_version_id
     ? await findVersionById(ctx.db, existingDraft.current_version_id)
     : null;
@@ -178,17 +169,19 @@ export async function publishUpload(ctx: PublishRequestContext, body: Record<str
   let versionNumber: number;
 
   if (existingDraft && currentVersion && currentVersion.content_hash === validation.contentHash) {
-    // A blind retry of identical content keeps the current version.
-    unchanged = true;
+    // A blind retry of identical content keeps the current version, unless a
+    // concurrent delete or new version moved the draft since it was read.
+    unchanged = await applyUnchangedMetadata(ctx, existingDraft.id, currentVersion.id, draftMetadata);
+    if (!unchanged) {
+      existingDraft = await findOwnedDraft(ctx.db, existingDraft.id, ctx.principal.accountId);
+      if (!existingDraft) throw new ApiError(404, "Draft not found.");
+    }
+  }
+
+  if (unchanged && existingDraft && currentVersion) {
     draftId = existingDraft.id;
     versionId = currentVersion.id;
     versionNumber = Number(currentVersion.version_number);
-    try {
-      await updateDraftMetadata(ctx.db, draftId, draftMetadata);
-    } catch (error) {
-      if (isSlugConflict(error)) throw new ApiError(409, "That custom URL was just taken. Pick another.");
-      throw error;
-    }
   } else {
     created = !existingDraft;
     draftId = existingDraft?.id ?? newDraftId();
@@ -234,6 +227,20 @@ export async function publishUpload(ctx: PublishRequestContext, body: Record<str
   };
 }
 
+async function applyUnchangedMetadata(
+  ctx: PublishRequestContext,
+  draftId: string,
+  expectedVersionId: string,
+  draftMetadata: DraftMetadataInput,
+): Promise<boolean> {
+  try {
+    return await updateDraftMetadata(ctx.db, draftId, ctx.principal.accountId, expectedVersionId, draftMetadata);
+  } catch (error) {
+    if (isSlugConflict(error)) throw new ApiError(409, "That custom URL was just taken. Pick another.");
+    throw error;
+  }
+}
+
 /**
  * A slug is the draft's portable identity: the same slug updates the same
  * draft. A draftId sent with it must name that same draft; with a free slug,
@@ -261,16 +268,6 @@ async function resolveTargetDraft(
     throw new ApiError(404, "Draft not found.");
   }
   return existing;
-}
-
-interface StoreVersionInput {
-  validation: UploadValidation;
-  existingDraft: DraftRow | null;
-  draftId: string;
-  versionId: string;
-  filename: string | null;
-  metadata: UploadMetadata;
-  draftMetadata: DraftMetadataInput;
 }
 
 async function storeNewVersion(ctx: PublishRequestContext, input: StoreVersionInput): Promise<number> {
@@ -326,21 +323,25 @@ async function storeNewVersion(ctx: PublishRequestContext, input: StoreVersionIn
   };
 
   const cleanup = async () => {
-    await Promise.all(writtenKeys.map((key) => ctx.drafts.delete(key))).catch((error) => {
+    await ctx.drafts.delete(writtenKeys).catch((error) => {
       console.error("Could not remove unreferenced DRAFTS objects:", error);
     });
   };
 
-  await Promise.all(
+  // Wait for every put to settle before cleaning up, so a slower put can never
+  // recreate an object after cleanup ran.
+  const puts = await Promise.allSettled(
     writtenKeys.map((key) =>
       ctx.drafts.put(key, htmlByKey.get(key)!, {
         httpMetadata: { contentType: PUBLISH_HTML_CONTENT_TYPE, cacheControl: PUBLISH_CACHE_CONTROL },
       }),
     ),
-  ).catch(async (error) => {
+  );
+  const failedPut = puts.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failedPut) {
     await cleanup();
-    throw error;
-  });
+    throw failedPut.reason;
+  }
 
   try {
     if (!input.existingDraft) {

@@ -1,12 +1,18 @@
 import { parse } from "parse5";
 import {
+  MAX_HTML_MARKUP_TOKENS,
   MAX_HTML_NESTING_DEPTH,
   MAX_PAGE_PATH_LENGTH,
   MAX_PAGE_PATH_SEGMENTS,
   MAX_TITLE_LENGTH,
+  PAGE_SEGMENT_PATTERN,
+  RESERVED_PAGE_ROOTS,
 } from "../../config/constants";
 import { sha256Hex } from "../../core/utils/crypto";
 import type {
+  HtmlValidation,
+  IssueOptions,
+  PolicyNode,
   UploadLimits,
   UploadPageInput,
   UploadValidation,
@@ -128,39 +134,6 @@ const SANDBOX_APIS = [
     fix: "Run the code on the main thread.",
   },
 ];
-
-// Multi-page uploads map each page path to a URL under the draft root. These
-// first segments are taken by the /v/<n> and /raw aliases and service routes.
-const PAGE_SEGMENT_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
-const RESERVED_PAGE_ROOTS = new Set(["v", "raw", "api", "healthz", "favicon.ico", "favicon.png", "favicon.svg"]);
-
-interface SourceLocation {
-  startLine: number;
-  startCol: number;
-  attrs?: Record<string, { startLine: number; startCol: number }>;
-}
-
-interface PolicyNode {
-  nodeName: string;
-  tagName?: string;
-  value?: string;
-  attrs?: Array<{ name: string; value: string }>;
-  childNodes?: PolicyNode[];
-  sourceCodeLocation?: SourceLocation | null;
-}
-
-interface IssueOptions {
-  node?: PolicyNode;
-  attr?: string;
-  fix?: string;
-}
-
-interface HtmlValidation {
-  issues: ValidationIssue[];
-  title: string | null;
-  hasScripts: boolean;
-  externalImageHosts: string[];
-}
 
 /** Collects issues, merging repeats into one entry with a count and the first location. */
 function createIssueList() {
@@ -332,11 +305,12 @@ function validateHtml(html: string): HtmlValidation {
   while (stack.length) {
     const { node, depth } = stack.pop()!;
     visit(node);
+    const children = node.childNodes ?? [];
     if (depth >= MAX_HTML_NESTING_DEPTH) {
-      tooDeep = true;
+      // Only a child beyond the limit makes the document too deep.
+      if (children.length) tooDeep = true;
       continue;
     }
-    const children = node.childNodes ?? [];
     for (let index = children.length - 1; index >= 0; index -= 1) {
       stack.push({ node: children[index], depth: depth + 1 });
     }
@@ -415,6 +389,20 @@ export async function validateUpload(
       uploadIssue("too-large", sizeMessage(totalBytes, limits.maxBytes), {
         fix: "Split the report into linked pages or trim inline assets. Do not drop requested content.",
       }),
+    );
+    return uploadResult(issues, [], totalBytes);
+  }
+
+  // Parser memory grows with tags and attributes, not bytes, so bound them
+  // before building any AST (keeps the 128 MiB Worker isolate safe).
+  const markupTokens = candidates.reduce((sum, page) => sum + countMarkupTokens(page.html), 0);
+  if (markupTokens > MAX_HTML_MARKUP_TOKENS) {
+    issues.push(
+      uploadIssue(
+        "too-complex",
+        `HTML has about ${markupTokens} tags and attributes; the limit is ${MAX_HTML_MARKUP_TOKENS}.`,
+        { fix: "Simplify the markup or move large tables and lists into inline data rendered by a script." },
+      ),
     );
     return uploadResult(issues, [], totalBytes);
   }
@@ -501,6 +489,45 @@ async function uploadContentHash(pages: ValidatedPage[]): Promise<string> {
   if (pages.length === 1) return sha256Hex(pages[0].html);
   const entries = await Promise.all(pages.map(async (page) => `${page.path}\0${await sha256Hex(page.html)}`));
   return sha256Hex(entries.sort().join("\n"));
+}
+
+/**
+ * Cheap upper bound on the nodes and attributes parse5 would allocate: every
+ * `<` plus every whitespace-separated token inside a tag (quotes respected).
+ * Over-counting (e.g. `<` in scripts) only makes the limit stricter.
+ */
+function countMarkupTokens(html: string): number {
+  let tokens = 0;
+  let inTag = false;
+  let quote = "";
+  let afterSpace = false;
+  for (let index = 0; index < html.length; index += 1) {
+    const char = html[index];
+    if (!inTag) {
+      if (char === "<") {
+        tokens += 1;
+        // Only `<x`, `</`, and `<!` open markup; a bare `<` in text stays text.
+        inTag = /[A-Za-z/!]/.test(html[index + 1] ?? "");
+        afterSpace = false;
+      }
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = "";
+      continue;
+    }
+    if (char === ">") {
+      inTag = false;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === " " || char === "\n" || char === "\t" || char === "\r" || char === "\f") {
+      afterSpace = true;
+    } else if (afterSpace) {
+      if (char !== "/" && char !== "=") tokens += 1;
+      afterSpace = false;
+    }
+  }
+  return tokens;
 }
 
 // True for paths that point at the author's machine or the draft's own host.

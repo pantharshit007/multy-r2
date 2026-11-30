@@ -225,17 +225,40 @@ export async function findSlugOwner(db: D1Database, slug: string): Promise<strin
   return row?.account_id ?? null;
 }
 
-/** Applies metadata for a re-upload of identical content; only new content moves `updated_at`. */
-export async function updateDraftMetadata(db: D1Database, draftId: string, input: DraftMetadataInput): Promise<void> {
-  await db
+/**
+ * Applies metadata for a re-upload of identical content; only new content moves
+ * `updated_at`. Guarded by owner, liveness, and the expected current version so
+ * a concurrent delete or new version is never overwritten. Returns false when
+ * the guard did not match (caller re-reads the draft).
+ */
+export async function updateDraftMetadata(
+  db: D1Database,
+  draftId: string,
+  accountId: string,
+  expectedVersionId: string,
+  input: DraftMetadataInput,
+): Promise<boolean> {
+  const row = await db
     .prepare(
       `UPDATE drafts
        SET title = ?, description = COALESCE(?, description), repo_org = COALESCE(?, repo_org),
            repo_name = COALESCE(?, repo_name), repo_host = COALESCE(?, repo_host), slug = COALESCE(?, slug)
-       WHERE id = ?`,
+       WHERE id = ? AND account_id = ? AND deleted_at IS NULL AND current_version_id = ?
+       RETURNING id`,
     )
-    .bind(input.title, input.description, input.repoOrg, input.repoName, input.repoHost, input.slug, draftId)
-    .run();
+    .bind(
+      input.title,
+      input.description,
+      input.repoOrg,
+      input.repoName,
+      input.repoHost,
+      input.slug,
+      draftId,
+      accountId,
+      expectedVersionId,
+    )
+    .first<{ id: string }>();
+  return Boolean(row);
 }
 
 const VERSION_COLUMNS = `id, draft_id, version_number, object_key, content_hash, file_size, page_count,
@@ -267,14 +290,25 @@ function versionValues(input: NewVersionInput): unknown[] {
   ];
 }
 
+// Inserted only when the version row exists, so an append that matched no
+// live draft commits an empty batch (-> 404) instead of failing the page FK.
 function pageStatements(db: D1Database, input: NewVersionInput): D1PreparedStatement[] {
   return input.pages.map((page) =>
     db
       .prepare(
         `INSERT INTO draft_pages (draft_version_id, path, object_key, content_hash, file_size, title, has_inline_script)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM draft_versions WHERE id = ?)`,
       )
-      .bind(input.versionId, page.path, page.objectKey, page.contentHash, page.fileSize, page.title, page.hasInlineScript ? 1 : 0),
+      .bind(
+        input.versionId,
+        page.path,
+        page.objectKey,
+        page.contentHash,
+        page.fileSize,
+        page.title,
+        page.hasInlineScript ? 1 : 0,
+        input.versionId,
+      ),
   );
 }
 
@@ -317,8 +351,8 @@ export function createDraftStatements(db: D1Database, input: NewVersionInput): D
  * Statements adding the next version to an existing draft. The version number
  * comes from an atomic `version_seq` increment, so concurrent uploads never
  * collide; the first statement's `RETURNING version_seq` yields it. When the
- * draft was deleted meanwhile, the update matches nothing and the version rows
- * are not inserted (callers treat that as 404).
+ * draft was deleted meanwhile, the update matches nothing and no version, page,
+ * or event rows are inserted (callers treat that as 404).
  */
 export function appendVersionStatements(db: D1Database, input: NewVersionInput): D1PreparedStatement[] {
   const draftScope = "FROM drafts d WHERE d.id = ? AND d.account_id = ? AND d.deleted_at IS NULL";

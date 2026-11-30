@@ -1,14 +1,4 @@
-import { DRAFT_VIEWER_PREFIX } from "../../config/constants";
-
-const DRAFT_ID_PATTERN = /^[a-z0-9]{12}$/;
-// Custom URLs ("slugs") are 3-40 characters of a-z, 0-9, and inner hyphens, and
-// can never look like a generated draft ID (same rules as postplan@0.0.6).
-const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
-const RESERVED_SLUGS = new Set([
-  "admin", "api", "app", "assets", "auth", "blog", "cdn", "cli", "d", "dashboard",
-  "docs", "files", "help", "login", "mail", "postplan", "raw", "signin", "static",
-  "status", "support", "www",
-]);
+import { DRAFT_ID_PATTERN, DRAFT_VIEWER_PREFIX, RESERVED_SLUGS, SLUG_PATTERN } from "../../config/constants";
 
 /** Returns why a slug cannot be used, or null when the format is fine. */
 export function slugProblem(slug: string): string | null {

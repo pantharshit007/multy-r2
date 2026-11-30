@@ -5,6 +5,7 @@ import {
   DEFAULT_API_KEY_NAME,
   DEFAULT_DISABLE_REASON,
   MAX_CONTROL_BODY_BYTES,
+  MAX_LONG_TEXT_LENGTH,
   MAX_PUBLISH_BODY_BYTES,
 } from "../../config/constants";
 import { ApiError } from "../../core/errors";
@@ -43,7 +44,7 @@ function publishContext(c: AppContext): PublishRequestContext {
     origin: origin(c),
     requestId: c.req.header("cf-ray") ?? null,
     sourceIp: c.req.header("cf-connecting-ip") ?? null,
-    userAgent: cleanText(c.req.header("user-agent"), 1000),
+    userAgent: cleanText(c.req.header("user-agent"), MAX_LONG_TEXT_LENGTH),
   };
 }
 

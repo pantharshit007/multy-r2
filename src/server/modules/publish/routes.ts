@@ -43,18 +43,23 @@ export const publishRoutes = new Hono<AppEnv>({ strict: false });
 
 publishRoutes.get("/cli/auth", cliAuthHandler);
 
-publishRoutes.get("/api/me", requirePublisher, meHandler);
-publishRoutes.post("/api/check", requirePublisher, requireDrafts, checkHandler);
-publishRoutes.post("/api/uploads", requirePublisher, requireDrafts, uploadHandler);
+// Every authenticated route also requires DRAFTS, so publishing is either fully
+// available or uniformly 501 (e.g. `postplan auth login` never "succeeds" on a
+// Worker that cannot store reports).
+const publisher = [requirePublisher, requireDrafts] as const;
 
-publishRoutes.get("/api/drafts", requirePublisher, listDraftsHandler);
+publishRoutes.get("/api/me", ...publisher, meHandler);
+publishRoutes.post("/api/check", ...publisher, checkHandler);
+publishRoutes.post("/api/uploads", ...publisher, uploadHandler);
+
+publishRoutes.get("/api/drafts", ...publisher, listDraftsHandler);
 publishRoutes.get("/api/drafts/:ref/source", optionalPublisher, requireDb, requireDrafts, draftSourceHandler);
-publishRoutes.get("/api/drafts/:ref", requirePublisher, getDraftHandler);
-publishRoutes.post("/api/drafts/:ref/favorite", requirePublisher, favoriteDraftHandler);
-publishRoutes.post("/api/drafts/:ref/disable", requirePublisher, disableDraftHandler);
-publishRoutes.delete("/api/drafts/:ref", requirePublisher, deleteDraftHandler);
+publishRoutes.get("/api/drafts/:ref", ...publisher, getDraftHandler);
+publishRoutes.post("/api/drafts/:ref/favorite", ...publisher, favoriteDraftHandler);
+publishRoutes.post("/api/drafts/:ref/disable", ...publisher, disableDraftHandler);
+publishRoutes.delete("/api/drafts/:ref", ...publisher, deleteDraftHandler);
 
-publishRoutes.post("/api/api-keys", requirePublisher, requireBootstrapPublisher, createApiKeyHandler);
-publishRoutes.post("/api/api-keys/:apiKeyId/revoke", requirePublisher, requireBootstrapPublisher, revokeApiKeyHandler);
+publishRoutes.post("/api/api-keys", ...publisher, requireBootstrapPublisher, createApiKeyHandler);
+publishRoutes.post("/api/api-keys/:apiKeyId/revoke", ...publisher, requireBootstrapPublisher, revokeApiKeyHandler);
 
 publishRoutes.get(`${DRAFT_VIEWER_PREFIX}/*`, requireDb, requireDrafts, viewDraftHandler);

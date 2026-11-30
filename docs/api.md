@@ -331,7 +331,7 @@ Lets the stock [`postplan`](https://www.npmjs.com/package/postplan) CLI publish 
 POSTPLAN_API_URL=https://<your-worker> POSTPLAN_API_KEY=<key> npx postplan upload ./report.html
 ```
 
-Requires the `DB` binding (with `migrations/0002_publish.sql` applied) and a private `DRAFTS` R2 binding; otherwise authenticated routes return `501`. HTML is validated on the server (same rules as postplan.dev): one file or a folder with `index.html`, up to 2 MiB total and 50 pages. Markdown and other file types are not converted.
+Requires the `DB` binding (with `migrations/0002_publish.sql` applied) and a private `DRAFTS` R2 binding; otherwise every publishing route returns `501` (after authentication on key-protected routes). HTML is validated on the server (same rules as postplan.dev): one file or a folder with `index.html`, up to 2 MiB, 50 pages, and 100,000 tags plus attributes in total. Markdown and other file types are not converted. HTML parsing can exceed the Workers Free plan CPU limit for larger reports; use the Workers Paid plan for publishing.
 
 ### Auth
 
@@ -340,7 +340,7 @@ Requires the `DB` binding (with `migrations/0002_publish.sql` applied) and a pri
 - `AUTH_KEY_SECRET` — the Worker owner; the only key that may mint or revoke API keys.
 - A minted `pp_...` publish key — publishing routes only (not `/api/r2` or `/api/buckets`).
 
-All keys share the owner account, which has the `custom-urls` flag (custom slugs).
+All keys share the owner account, which has the `custom-urls` flag (custom slugs). A minted key can therefore publish, overwrite, disable, or delete any draft; revoke it if it leaks.
 
 ### Routes
 

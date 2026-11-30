@@ -8,8 +8,8 @@ All notable changes to this project will be documented in this file.
 - postplan@0.0.6-compatible publishing module (`src/server/modules/publish/`): the stock `postplan` CLI can `check`, `upload` (single file or multi-page folder), `list`, `download`, and `favorite` against this Worker via `POSTPLAN_API_URL`.
 - `/api/me`, `/api/check`, `/api/uploads`, `/api/drafts[/:ref[/source|/favorite|/disable]]`, `/api/api-keys[/:id/revoke]`, `/cli/auth`, and the CSP-sandboxed `/d/*` report viewer (with multi-page trailing-slash redirects and `Cache-Control: no-store`).
 - D1 migration `0002_publish.sql` (accounts, API keys, drafts, versions, pages, upload events) seeding the Worker-owner account.
-- Private `DRAFTS` R2 binding (`multy-drafts`) for report HTML; publishing routes return `501` when `DB` or `DRAFTS` is unbound.
-- Workers-native HTML policy (`parse5` + Web Crypto) matching postplan@0.0.6 validation, capped at 2 MiB / 50 pages per upload.
+- Private `DRAFTS` R2 binding (`multy-drafts`) for report HTML; every publishing route returns `501` when `DB` or `DRAFTS` is unbound.
+- Workers-native HTML policy (`parse5` + Web Crypto) matching postplan@0.0.6 validation, capped at 2 MiB / 50 pages / 100,000 tags plus attributes per upload (checked before parsing to bound isolate memory).
 - Publish test suite (`scripts/testPublish.mjs`, run by `pnpm test:server`) against local D1/R2 via `getPlatformProxy`.
 
 ### Security

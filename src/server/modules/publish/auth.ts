@@ -37,7 +37,10 @@ async function resolvePrincipal(c: AppContext): Promise<PublishPrincipal | null>
   for (const credential of credentials) {
     const principal = await findPrincipalByKeyHash(db, await sha256Hex(credential.token));
     if (principal) {
-      await touchApiKey(db, principal.apiKeyId, new Date().toISOString());
+      // Usage tracking is best-effort; it must never block a valid key.
+      await touchApiKey(db, principal.apiKeyId, new Date().toISOString()).catch((error) => {
+        console.error("Could not update api_keys.last_used_at:", error);
+      });
       c.set("db", db);
       return principal;
     }

@@ -40,7 +40,7 @@ export async function readBoundedJsonObject<T extends Record<string, unknown>>(
       if (done) break;
       received += value.byteLength;
       if (received > maxBytes) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new ApiError(413, "Request body is too large.");
       }
       chunks.push(value);
@@ -53,7 +53,13 @@ export async function readBoundedJsonObject<T extends Record<string, unknown>>(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  const text = new TextDecoder().decode(bytes);
+  let text: string;
+  try {
+    // Fatal decoding rejects malformed UTF-8 instead of silently storing U+FFFD.
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    throw new ApiError(400, "Request body must be valid UTF-8 JSON.");
+  }
   if (!text.trim()) {
     if (options.allowEmpty) return {} as T;
     throw new ApiError(400, "Expected a JSON request body");

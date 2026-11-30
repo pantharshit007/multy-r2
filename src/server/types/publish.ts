@@ -193,3 +193,71 @@ export interface PublishRequestContext {
   sourceIp: string | null;
   userAgent: string | null;
 }
+
+/** What a principal may publish; shared by uploads and `/api/check`. */
+export interface PublishCapabilities {
+  flags: string[];
+  maxBytes: number;
+  maxPages: number;
+  customUrls: boolean;
+}
+
+export interface ServiceResult {
+  status: 200 | 201 | 422;
+  body: Record<string, unknown>;
+}
+
+export interface StoreVersionInput {
+  validation: UploadValidation;
+  existingDraft: DraftRow | null;
+  draftId: string;
+  versionId: string;
+  filename: string | null;
+  metadata: UploadMetadata;
+  draftMetadata: DraftMetadataInput;
+}
+
+export interface DraftTarget {
+  ref: string;
+  /** Decoded path segments below the draft root: `/d/<ref>` → `[]`, `/d/<ref>/` → `[""]`. */
+  segments: string[];
+}
+
+export interface DraftPage {
+  kind: "page";
+  draft: DraftRow;
+  version: DraftVersionRow;
+  objectKey: string;
+  hasInlineScript: boolean;
+}
+
+export type DraftViewResult = { kind: "redirect"; location: string } | DraftPage;
+
+export interface SourceLocation {
+  startLine: number;
+  startCol: number;
+  attrs?: Record<string, { startLine: number; startCol: number }>;
+}
+
+/** Minimal structural view of a parse5 node used by the HTML policy. */
+export interface PolicyNode {
+  nodeName: string;
+  tagName?: string;
+  value?: string;
+  attrs?: Array<{ name: string; value: string }>;
+  childNodes?: PolicyNode[];
+  sourceCodeLocation?: SourceLocation | null;
+}
+
+export interface IssueOptions {
+  node?: PolicyNode;
+  attr?: string;
+  fix?: string;
+}
+
+export interface HtmlValidation {
+  issues: ValidationIssue[];
+  title: string | null;
+  hasScripts: boolean;
+  externalImageHosts: string[];
+}

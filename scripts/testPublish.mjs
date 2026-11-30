@@ -78,6 +78,9 @@ try {
     assert.equal((await postJson("/api/uploads", { html: PAGE }, {}, noDrafts)).status, 401);
     assert.equal((await postJson("/api/uploads", { html: PAGE }, owner, noDrafts)).status, 501);
 
+    assert.equal((await request("/api/me", { headers: owner }, noDrafts)).status, 501, "Login must not succeed without DRAFTS");
+    assert.equal((await request("/api/drafts", { headers: owner }, noDrafts)).status, 501);
+
     const { DB: _db, ...noDb } = env;
     assert.equal((await request("/api/me", {}, noDb)).status, 401);
     assert.equal((await request("/api/me", { headers: owner }, noDb)).status, 501);
@@ -147,6 +150,19 @@ try {
 
     assert.equal((await postJson("/api/uploads", { html: PAGE, draftId: "doesnotexist" })).status, 404);
     assert.equal((await postJson("/api/uploads", "{not json")).status, 400);
+
+    const badUtf8 = await request("/api/uploads", {
+      method: "POST",
+      headers: { ...owner, "content-type": "application/json" },
+      body: new Uint8Array([...new TextEncoder().encode('{"html":"'), 0xff, ...new TextEncoder().encode('"}')]),
+    });
+    assert.equal(badUtf8.status, 400, "Malformed UTF-8 must be rejected, not replaced");
+
+    const bomb = await postJson("/api/check", { html: "<b>".repeat(200_000) });
+    assert.ok((await bomb.json()).issues.some((issue) => issue.code === "too-complex"));
+
+    const deepLeaf = await postJson("/api/check", { html: `<title>t</title>${"<div>".repeat(508)}` });
+    assert.equal((await deepLeaf.json()).ok, true, "A leaf at the depth limit is allowed");
   }
 
   // 4. Multi-page folders: trailing-slash redirects, subpages, and raw.
@@ -195,15 +211,64 @@ try {
     const slugCheck = await postJson("/api/check", { slug: "multi-site" });
     assert.equal((await slugCheck.json()).slug.status, "yours");
 
+    // Same owner racing for a new slug: one creates (201); the other either
+    // appends to it (200) or loses the claim (409) and deletes its R2 object.
     const objectsBefore = await draftsObjectCount();
     const racing = await Promise.all(
       ["<title>a</title>a", "<title>b</title>b"].map((html) => postJson("/api/uploads", { html, slug: "race-slug" })),
     );
     const statuses = racing.map((res) => res.status).sort();
-    assert.ok(statuses.includes(201));
-    if (statuses.includes(409)) {
-      assert.equal(await draftsObjectCount(), objectsBefore + 1, "Losing slug claim must delete its R2 object");
-    }
+    assert.equal(statuses[0], 201, `Expected one 201, got ${statuses}`);
+    assert.ok([200, 409].includes(statuses[1]), `Expected 200 or 409 for the second claim, got ${statuses}`);
+    assert.equal(
+      await draftsObjectCount(),
+      objectsBefore + (statuses[1] === 200 ? 2 : 1),
+      "Only committed versions may keep R2 objects",
+    );
+  }
+
+  // 5b. Delete races: guarded metadata update and conditional page inserts.
+  {
+    const repo = await server.ssrLoadModule("/src/server/modules/publish/repository.ts");
+    const db = proxy.env.DB;
+    const created = await (await postJson("/api/uploads", {
+      files: [
+        { path: "index.html", html: "<title>race</title>race" },
+        { path: "two.html", html: "<title>two</title>two" },
+      ],
+    })).json();
+    const draft = await db.prepare("SELECT * FROM drafts WHERE id = ?").bind(created.draftId).first();
+    assert.equal((await request(`/api/drafts/${created.draftId}`, { method: "DELETE", headers: owner })).status, 200);
+
+    const metadata = { title: "t", description: null, repoOrg: null, repoName: null, repoHost: null, slug: "revived" };
+    assert.equal(
+      await repo.updateDraftMetadata(db, draft.id, draft.account_id, draft.current_version_id, metadata),
+      false,
+      "Identical re-upload must not touch a deleted draft",
+    );
+    assert.equal((await db.prepare("SELECT slug FROM drafts WHERE id = ?").bind(draft.id).first()).slug, null);
+
+    const results = await db.batch(repo.appendVersionStatements(db, {
+      ...metadata,
+      slug: null,
+      draftId: draft.id,
+      accountId: draft.account_id,
+      apiKeyId: "key_bootstrap",
+      versionId: "race-version",
+      eventId: "race-event",
+      objectKey: "unused",
+      contentHash: "x",
+      fileSize: 1,
+      pageCount: 2,
+      hasInlineScript: false,
+      externalImageHosts: [],
+      sourceIp: null, userAgent: null, cliVersion: null, gitBranch: null, gitCommitSha: null,
+      gitCommitSubject: null, gitDirty: null, originalFilename: null, requestId: null, ciRunUrl: null, ciActor: null,
+      metadataJson: "{}",
+      pages: [{ path: "two.html", objectKey: "unused", contentHash: "x", fileSize: 1, title: null, hasInlineScript: false }],
+      now: new Date().toISOString(),
+    }));
+    assert.equal(results[0].results.length, 0, "Append to a deleted draft must match nothing (-> 404), not fail the FK");
   }
 
   // 6. List, detail, favorite, disable, delete.

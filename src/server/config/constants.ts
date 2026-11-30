@@ -49,13 +49,35 @@ export const MAX_PUBLISH_BODY_BYTES = MAX_PUBLISH_HTML_BYTES * 6 + 1024 * 1024;
 /** Cap for small JSON control bodies (favorite, disable, API key name). */
 export const MAX_CONTROL_BODY_BYTES = 64 * 1024;
 export const MAX_HTML_NESTING_DEPTH = 512;
+/**
+ * Max tags + attributes per upload. parse5 memory scales with these (not bytes):
+ * ~100k tokens peak around 45 MiB with source locations.
+ */
+export const MAX_HTML_MARKUP_TOKENS = 100_000;
 export const MAX_PAGE_PATH_LENGTH = 200;
 export const MAX_PAGE_PATH_SEGMENTS = 6;
 export const MAX_TITLE_LENGTH = 140;
 export const MAX_DESCRIPTION_LENGTH = 1000;
 export const MAX_METADATA_TEXT_LENGTH = 255;
+export const MAX_LONG_TEXT_LENGTH = 1000;
 export const DRAFT_ID_LENGTH = 12;
 export const INTERNAL_ID_LENGTH = 20;
+export const DRAFT_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+export const INTERNAL_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+export const DRAFT_ID_PATTERN = /^[a-z0-9]{12}$/;
+/** Custom URLs: 3-40 chars of a-z, 0-9, and inner hyphens (postplan@0.0.6 rules). */
+export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
+export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
+  "admin", "api", "app", "assets", "auth", "blog", "cdn", "cli", "d", "dashboard",
+  "docs", "files", "help", "login", "mail", "postplan", "raw", "signin", "static",
+  "status", "support", "www",
+]);
+/** Multi-page path segments, and first segments taken by `/v/<n>`, `/raw`, and service routes. */
+export const PAGE_SEGMENT_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+export const RESERVED_PAGE_ROOTS: ReadonlySet<string> = new Set([
+  "v", "raw", "api", "healthz", "favicon.ico", "favicon.png", "favicon.svg",
+]);
+export const VERSION_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 export const API_KEY_TOKEN_PREFIX = "pp_";
 export const API_KEY_TOKEN_BYTES = 32;
 export const BOOTSTRAP_ACCOUNT_ID = "acct_bootstrap";
