@@ -178,7 +178,7 @@ const server = await createServer({
 
 try {
   const { app } = await server.ssrLoadModule("/src/server/app.ts");
-  const { buildBaseObjectName } = await server.ssrLoadModule("/src/client/utils/naming.ts");
+  const { buildBaseObjectName, buildRandomObjectName, generateAlphanumericId } = await server.ssrLoadModule("/src/client/utils/naming.ts");
   const { DEFAULT_UPLOAD_SETTINGS } = await server.ssrLoadModule("/src/shared/constants/index.ts");
   const { sanitizeKey } = await server.ssrLoadModule("/src/shared/utils/objectKeys.ts");
 
@@ -524,6 +524,21 @@ try {
     };
     assert.equal(buildBaseObjectName(fakePng, "", noProcessSettings), "diagram.png");
     assert.equal(buildBaseObjectName(fakePng, "", DEFAULT_UPLOAD_SETTINGS), "diagram.webp");
+
+    const id = generateAlphanumericId();
+    assert.match(id, /^[a-z0-9]{10}$/);
+
+    const randomWebp = buildRandomObjectName(fakePng, DEFAULT_UPLOAD_SETTINGS);
+    assert.match(randomWebp, /^[a-z0-9]{10}\.webp$/);
+
+    const randomPng = buildRandomObjectName(fakePng, noProcessSettings);
+    assert.match(randomPng, /^[a-z0-9]{10}\.png$/);
+
+    const randomSubfolder = buildRandomObjectName(fakePng, DEFAULT_UPLOAD_SETTINGS, "assets/duolingo.webp");
+    assert.match(randomSubfolder, /^assets\/[a-z0-9]{10}\.webp$/);
+
+    const randomNoExt = buildRandomObjectName({ name: "README", type: "text/plain" }, DEFAULT_UPLOAD_SETTINGS);
+    assert.match(randomNoExt, /^[a-z0-9]{10}$/);
   }
 
   console.log("All server & upload tests passed");

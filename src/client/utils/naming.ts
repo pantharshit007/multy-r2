@@ -1,4 +1,43 @@
 import type { ImageOutputFormat, UploadSettings } from "../../shared";
+import { RANDOM_OBJECT_NAME_ALPHABET, RANDOM_OBJECT_NAME_LENGTH } from "../constants";
+
+/** Generate a URL-safe lowercase alphanumeric identifier using Web Crypto. */
+export function generateAlphanumericId(length = RANDOM_OBJECT_NAME_LENGTH): string {
+  const alphabet = RANDOM_OBJECT_NAME_ALPHABET;
+  const maxByte = 256 - (256 % alphabet.length);
+  let result = "";
+
+  while (result.length < length) {
+    const bytes = new Uint8Array(Math.max(length - result.length, 8));
+    crypto.getRandomValues(bytes);
+    for (const byte of bytes) {
+      if (byte < maxByte) {
+        result += alphabet[byte % alphabet.length];
+        if (result.length === length) break;
+      }
+    }
+  }
+
+  return result;
+}
+
+/** Replace the staged filename with a random alphanumeric name while keeping its prefix and extension. */
+export function buildRandomObjectName(
+  file: File | null,
+  settings: UploadSettings,
+  currentName = "",
+): string {
+  const base = buildBaseObjectName(file, currentName, settings);
+  const id = generateAlphanumericId();
+  if (!base) return id;
+
+  const slash = base.lastIndexOf("/");
+  const prefix = base.slice(0, slash + 1);
+  const filename = base.slice(slash + 1);
+  const dot = filename.lastIndexOf(".");
+  const ext = dot > 0 ? filename.slice(dot) : "";
+  return `${prefix}${id}${ext}`;
+}
 
 /** Normalize the upload filename without renaming its destination folders. */
 export function normalizeUploadFileName(name: string): string {

@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - `DEFAULT_BUCKET_BINDING` env var for explicit default-bucket selection on unscoped `/api/r2` and `/cdn` routes.
 - `prefix`, `delimiter`, and `limit` query parameters on `PATCH /api/r2` object listings.
 - Conditional `If-None-Match: *` (`412`) and optional JSON metadata (`Accept: application/json`) on `PUT /api/r2/:key`.
+- Random alphanumeric object-key generator button (retry icon) next to `Edit` in `UploadBox`.
 - Automated server & upload test suite (`pnpm test:server` via `scripts/testServer.mjs`).
 - Isolated release bundle builder (`scripts/buildWorkerBundle.mjs`) so public `worker.js` releases never leak local `wrangler.jsonc` bucket names.
 

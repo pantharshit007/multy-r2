@@ -1,10 +1,10 @@
 import { FormEvent, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import type { UploadBoxProps } from "../types/upload";
 import { uploadEndpointObject } from "../api";
-import { buildPreviewKey, buildDerivedObjectName, buildBaseObjectName } from "../utils/naming";
+import { buildPreviewKey, buildDerivedObjectName, buildBaseObjectName, buildRandomObjectName } from "../utils/naming";
 import { CLOUDFLARE_UPLOAD_LIMITS_URL, MAX_UPLOAD_HISTORY_ENTRIES, UPLOAD_LIMITS } from "../constants";
 import { describeUploadResult, formatBytes } from "../utils/format";
-import { UploadIcon, CheckIcon, FileIcon } from "./Icons";
+import { UploadIcon, CheckIcon, FileIcon, RefreshIcon } from "./Icons";
 import { usePageFileDrop } from "../lib/usePageFileDrop";
 import { FileDropOverlay } from "./FileDropOverlay";
 
@@ -178,36 +178,56 @@ export function UploadBox({
 
           <div className="grid min-w-0 content-start gap-1.5">
             <label htmlFor="upload-object-key" className="label">Object key</label>
-            {isEditingName ? (
-              <input
-                id="upload-object-key"
-                autoFocus
-                className="field"
-                value={key}
-                onChange={(event) => setKey(event.target.value)}
-                onBlur={() => setIsEditingName(false)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    setIsEditingName(false);
-                  }
-                }}
-              />
-            ) : (
+            <div className="field flex items-center gap-1 pr-1.5 focus-within:border-accent">
+              {isEditingName ? (
+                <input
+                  id="upload-object-key"
+                  autoFocus
+                  className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-fg outline-none placeholder:text-subtle"
+                  value={key}
+                  disabled={isBusy}
+                  onChange={(event) => setKey(event.target.value)}
+                  onBlur={() => setIsEditingName(false)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      setIsEditingName(false);
+                    }
+                  }}
+                />
+              ) : (
+                <button
+                  id="upload-object-key"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none disabled:cursor-not-allowed"
+                  type="button"
+                  disabled={isBusy}
+                  title="Edit file name"
+                  onClick={() => {
+                    setKey(buildBaseObjectName(file, key, record.uploadSettings));
+                    setIsEditingName(true);
+                  }}
+                >
+                  <span className={`min-w-0 flex-1 truncate font-mono text-[13px] ${resolvedName ? "text-fg" : "text-subtle"}`}>{resolvedName || "folder/name.jpg"}</span>
+                  <span className="shrink-0 text-xs text-subtle">Edit</span>
+                </button>
+              )}
               <button
-                id="upload-object-key"
-                className="field flex items-center gap-2 text-left"
                 type="button"
-                title="Edit file name"
+                className="icon-btn size-7 disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={isBusy || !file}
+                title="Use random alphanumeric name"
+                aria-label="Use random alphanumeric name"
+                onMouseDown={(event) => {
+                  if (isEditingName) event.preventDefault();
+                }}
                 onClick={() => {
-                  setKey(buildBaseObjectName(file, key, record.uploadSettings));
-                  setIsEditingName(true);
+                  if (!file || isBusy) return;
+                  setKey(buildRandomObjectName(file, record.uploadSettings, key));
                 }}
               >
-                <span className={`min-w-0 flex-1 truncate font-mono text-[13px] ${resolvedName ? "text-fg" : "text-subtle"}`}>{resolvedName || "folder/name.jpg"}</span>
-                <span className="shrink-0 text-xs text-subtle">Edit</span>
+                <RefreshIcon className="size-3.5" />
               </button>
-            )}
+            </div>
           </div>
         </div>
 
