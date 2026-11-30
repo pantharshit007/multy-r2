@@ -4,16 +4,29 @@ export function encodeKey(key: string): string {
   return key.split("/").map(encodeURIComponent).join("/");
 }
 
+/**
+ * Validates and normalizes an object key, rejecting empty keys and dot-segment
+ * path traversal (`.` or `..` segments) while allowing filenames containing
+ * consecutive dots such as `report..final.txt` or `..hidden`.
+ */
 export function sanitizeKey(value: string): string {
   const key = value.trim().replace(/^\/+/, "");
-  if (!key || key.includes("..")) throw new Error("Object key is invalid");
+  if (!key || hasDotTraversalSegment(key)) {
+    throw new Error("Object key is invalid");
+  }
   return key;
 }
 
 export function sanitizeFolder(value: string): string {
   const folder = value.trim().replace(/^\/+|\/+$/g, "");
-  if (!folder || folder.includes("..")) throw new Error("Folder name is invalid");
+  if (!folder || hasDotTraversalSegment(folder)) {
+    throw new Error("Folder name is invalid");
+  }
   return folder;
+}
+
+function hasDotTraversalSegment(path: string): boolean {
+  return path.split("/").some((segment) => segment === "." || segment === "..");
 }
 
 export function isDirectoryContentType(contentType: string | null | undefined): boolean {

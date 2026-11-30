@@ -15,15 +15,3 @@ export interface UploadSettings {
   duplicateStrategy: DuplicateStrategy;
   imageUploadSettings: ImageUploadSettings;
 }
-
-export const DEFAULT_UPLOAD_SETTINGS: UploadSettings = {
-  duplicateStrategy: "keep",
-  imageUploadSettings: {
-    compressImagesBeforeUploading: true,
-    removeExif: true,
-    outputFormat: "webp",
-    maxWidth: null,
-    maxHeight: null,
-    imageQuality: 0.8,
-  },
-};

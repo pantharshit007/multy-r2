@@ -170,10 +170,11 @@ export interface UploadEndpointObjectResult {
 }
 
 export async function uploadEndpointObject(record: EndpointRecord, file: File, key: string): Promise<UploadEndpointObjectResult> {
-  const cleanKey = sanitizeKey(normalizeUploadFileName(key || file.name));
+  const uploadKey = sanitizeKey(normalizeUploadFileName(key || file.name));
   const uploadFile = await prepareUploadFile(file, record.uploadSettings.imageUploadSettings);
-  const uploadKey = cleanKey;
 
+  // Use HEAD-then-PUT from the browser so Skip mode stays compatible with older
+  // Workers whose CORS preflight only allows `content-type` and `x-api-key`.
   if (record.uploadSettings.duplicateStrategy === "skip" && (await objectExists(record, uploadKey))) {
     return {
       key: uploadKey,
@@ -196,7 +197,7 @@ export async function uploadEndpointObject(record: EndpointRecord, file: File, k
     key: uploadKey,
     publicUrl: publicUrlFor(record, uploadKey),
     skipped: false,
-    renamedFrom: uploadKey === cleanKey ? null : cleanKey,
+    renamedFrom: null,
     originalSize: file.size,
     uploadedSize: uploadFile.size,
     image: isImageFile(file)

@@ -9,7 +9,13 @@ Base URL examples:
 
 ## Auth
 
-Authenticated routes require:
+Authenticated routes accept either:
+
+```http
+Authorization: Bearer <AUTH_KEY_SECRET>
+```
+
+or:
 
 ```http
 x-api-key: <AUTH_KEY_SECRET>
@@ -17,18 +23,16 @@ x-api-key: <AUTH_KEY_SECRET>
 
 `AUTH_KEY_SECRET` is a Worker secret (local: `.dev.vars`). The client stores the key in browser localStorage and sends it only to the configured endpoint.
 
-CORS allows any origin (`*`) with methods `GET`, `HEAD`, `PUT`, `POST`, `PATCH`, `DELETE`, `OPTIONS` and headers `content-type`, `x-api-key`.
+CORS reflects the request `Origin` (or `*`) with methods `GET`, `HEAD`, `PUT`, `POST`, `PATCH`, `DELETE`, `OPTIONS` and headers `content-type`, `x-api-key`, `authorization`, `if-none-match`.
 
 ## Route map
 
 | Prefix | Role | Errors |
 | --- | --- | --- |
-| `GET /` | Health | plain text |
+| `GET /`, `GET /healthz` | Health (`/` plain text, `/healthz` JSON) | plain text / JSON |
 | `/api/r2/*` | R2 object API (bindings on this Worker) | plain text body |
-| `/api/*` | Admin / D1 control plane | JSON `{ "error": "..." }` |
+| `/api/buckets/*` | D1 bucket control plane & signed links (optional `DB`) | JSON `{ "error": "..." }` |
 | `/cdn/*` | Public read-only object aliases | plain text body |
-
-`/api/r2` is registered before `/api` so object routes are not swallowed by the admin mount.
 
 ---
 
@@ -39,7 +43,14 @@ CORS allows any origin (`*`) with methods `GET`, `HEAD`, `PUT`, `POST`, `PATCH`,
 Worker liveness.
 
 **Auth:** none  
-**Response:** `200` plain text, e.g. `Multy R2 endpoint worker`
+**Response:** `200` plain text, e.g. `Multy R2 endpoint worker is running`
+
+### `GET /healthz`
+
+JSON liveness check. Pass `?probe=true` to run a `SELECT 1` query against `DB` when bound.
+
+**Auth:** none  
+**Response:** `200` `{ "ok": true, "db": true | false }`
 
 ---
 
@@ -51,7 +62,7 @@ Operates on R2 bindings attached to this Worker. Used by the client when an endp
 
 | Scope | Path prefix | Bucket |
 | --- | --- | --- |
-| Default | `/api/r2/...` | First available of `R2_BUCKET` or `BUCKET_A` |
+| Default | `/api/r2/...` | `DEFAULT_BUCKET_BINDING` env var if set, otherwise first available of `R2_BUCKET` or `BUCKET_A` |
 | Explicit | `/api/r2/bucket/:bindingName/...` | `env[bindingName]` |
 
 `:bindingName` is the wrangler/dashboard binding variable name (e.g. `BUCKET_A`).  
@@ -66,7 +77,7 @@ Objects with those key shapes remain reachable via explicit `/bucket/:bindingNam
 
 ### `GET /api/r2/bindings`
 
-List R2 bindings on this Worker (probes each env value that looks like an R2 bucket).
+List R2 bindings on this Worker. By default, returns detected bindings without running Class A `list` probes; pass `?probe=true` to verify each binding with a live `list({ limit: 1 })` call.
 
 **Auth:** required  
 **Response:** `200` JSON array
@@ -101,19 +112,23 @@ List objects.
 
 | Param | Description |
 | --- | --- |
+| `prefix` | Optional key prefix filter |
+| `delimiter` | Optional folder delimiter (e.g. `/`) to return `delimitedPrefixes` |
+| `limit` | Optional page size (clamped 1–1000, default 1000) |
 | `cursor` | Optional pagination cursor from a previous truncated list |
 
 **Response:** `200` JSON
 
 ```json
 {
-  "objects": [ /* R2 list objects as returned by the binding */ ],
+  "objects": [ /* normalized R2 objects with contentType and isFolder */ ],
   "truncated": false,
-  "cursor": null
+  "cursor": null,
+  "delimitedPrefixes": []
 }
 ```
 
-When truncated, `cursor` is a string for the next page; otherwise it is omitted/`undefined` on the wire.
+When truncated, `cursor` is a string for the next page; otherwise it is omitted on the wire. `delimitedPrefixes` is included when non-empty.
 
 ### `GET /api/r2/:key`  
 ### `GET /api/r2/bucket/:bindingName/:key`
@@ -139,8 +154,12 @@ Object metadata only.
 Upload/replace object. Body is the raw object bytes.
 
 **Auth:** required  
-**Headers:** `content-type` optional (defaults from key extension)  
-**Response:** `200` plain text `Done`
+**Headers:**
+- `content-type` optional (defaults from key extension)
+- `if-none-match: *` optional — performs an atomic conditional write and returns `412` if the key already exists
+- `accept: application/json` optional — returns JSON object metadata instead of plain text
+
+**Response:** `200` plain text `Done` (or JSON metadata when `Accept: application/json` is sent)
 
 ### `DELETE /api/r2/:key`  
 ### `DELETE /api/r2/bucket/:bindingName/:key`
@@ -182,11 +201,11 @@ Use a custom domain on the Worker (or client `customDomain` / per-bucket domain)
 
 ---
 
-## Admin API (`/api`)
+## Buckets Control-Plane API (`/api/buckets`)
 
-D1-backed control plane for bucket metadata and bound-bucket operations. Mounted at `/api` (not under `/api/r2`).
+D1-backed control plane for bucket metadata and bound-bucket operations. Mounted strictly at `/api/buckets` (returns `501` if `DB` is not bound).
 
-Unless noted, routes require `x-api-key`. Errors are JSON:
+Unless noted, routes require `Authorization: Bearer` or `x-api-key`. Errors are JSON:
 
 ```json
 { "error": "message" }

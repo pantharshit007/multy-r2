@@ -51,5 +51,8 @@ export const UPLOAD_LIMITS = [
 export const FOLDER_CACHE_TTL_MS = 30_000;
 export const MAX_FOLDER_CACHE_ENTRIES = 20;
 
+export const RANDOM_OBJECT_NAME_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+export const RANDOM_OBJECT_NAME_LENGTH = 10;
+
 /** How long a success toast stays on screen before dismissing itself. */
 export const TOAST_SUCCESS_DURATION_MS = 4000;

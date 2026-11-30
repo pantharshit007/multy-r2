@@ -16,6 +16,7 @@ on:
       - 'src/server/**'
       - 'src/shared/**'
       - 'scripts/generateBucketNames.mjs'
+      - 'scripts/buildWorkerBundle.mjs'
       - 'wrangler.jsonc'
       - 'package.json'
       - 'pnpm-lock.yaml'

@@ -1,3 +1,5 @@
+import type { UploadSettings } from "../types/upload";
+
 export const API_KEY_HEADER = "x-api-key";
 // R2 binding "variable name" as configured on the Worker (wrangler.jsonc or the
 // Cloudflare dashboard). Accept any case plus hyphens (e.g. BUCKET_A, shottr,
@@ -8,6 +10,18 @@ export const BINDING_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 export const DEFAULT_PRIVATE_LINK_TTL_SECONDS = 3600;
 export const DEFAULT_MIME_TYPE = "application/octet-stream";
 export const FOLDER_CONTENT_TYPE = "application/x-directory";
+
+export const DEFAULT_UPLOAD_SETTINGS: UploadSettings = {
+  duplicateStrategy: "keep",
+  imageUploadSettings: {
+    compressImagesBeforeUploading: true,
+    removeExif: true,
+    outputFormat: "webp",
+    maxWidth: null,
+    maxHeight: null,
+    imageQuality: 0.8,
+  },
+};
 
 // Base path for the r2 object API, shared by the Worker routes and the UI client.
 export const R2_API_PREFIX = "/api/r2";
