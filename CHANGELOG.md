@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-11-30
+
+### Added
+- postplan@0.0.6-compatible publishing module (`src/server/modules/publish/`): the stock `postplan` CLI can `check`, `upload` (single file or multi-page folder), `list`, `download`, and `favorite` against this Worker via `POSTPLAN_API_URL`.
+- `/api/me`, `/api/check`, `/api/uploads`, `/api/drafts[/:ref[/source|/favorite|/disable]]`, `/api/api-keys[/:id/revoke]`, `/cli/auth`, and the CSP-sandboxed `/d/*` report viewer (with multi-page trailing-slash redirects and `Cache-Control: no-store`).
+- D1 migration `0002_publish.sql` (accounts, API keys, drafts, versions, pages, upload events) seeding the Worker-owner account.
+- Private `DRAFTS` R2 binding (`multy-drafts`) for report HTML; every publishing route returns `501` when `DB` or `DRAFTS` is unbound.
+- Workers-native HTML policy (`parse5` + Web Crypto) matching postplan@0.0.6 validation, capped at 2 MiB / 50 pages / 100,000 tags plus attributes per upload (checked before parsing to bound isolate memory).
+- Publish test suite (`scripts/testPublish.mjs`, run by `pnpm test:server`) against local D1/R2 via `getPlatformProxy`.
+
+### Security
+- Reserved `DRAFTS` binding (`RESERVED_R2_BINDINGS`) across `/api/r2` (including health), `/cdn` (prefix blocked with `404`), `/api/buckets` bucket records, `DEFAULT_BUCKET_BINDING`, binding discovery, and `generateBucketNames.mjs`.
+- Only `AUTH_KEY_SECRET` can mint or revoke `pp_...` publish keys; publish keys cannot use `/api/r2` or `/api/buckets`.
+
+### Fixed
+- `GET /healthz?probe=true` returns `503 { ok: false }` instead of `500` when the D1 probe fails.
+
 ## [0.2.0] - 2026-11-29
 
 ### Architecture

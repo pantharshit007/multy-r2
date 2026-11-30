@@ -1,5 +1,8 @@
 import type { Context } from "hono";
 import type { Env } from "../env";
+import type { PublishPrincipal } from "./publish";
+
+export type * from "./publish";
 
 /** Authenticated principal attached to request context by auth middleware. */
 export interface AuthContext {
@@ -17,6 +20,8 @@ export interface AppEnv {
   Variables: {
     auth?: AuthContext;
     db?: D1Database;
+    drafts?: R2Bucket;
+    publisher?: PublishPrincipal;
   };
 }
 

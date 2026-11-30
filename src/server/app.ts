@@ -10,6 +10,7 @@ import { applyCorsHeaders, corsMiddleware } from "./core/middleware/cors";
 import { bucketsRoutes } from "./modules/buckets/routes";
 import { cdnRoutes } from "./modules/cdn/routes";
 import { healthRoutes } from "./modules/health/routes";
+import { publishRoutes } from "./modules/publish/routes";
 import { r2Routes } from "./modules/r2/routes";
 import type { AppEnv } from "./types";
 
@@ -32,6 +33,8 @@ function expectsJsonError(pathname: string): boolean {
  *  - `/api/r2/*`              → stateless R2 object API (`modules/r2`)
  *  - `/api/buckets/*`         → D1 bucket control plane & signed links (`modules/buckets`)
  *  - `/cdn/*`                 → public read-only R2 aliases (`modules/cdn`)
+ *  - `/api/{me,check,uploads,drafts,api-keys}`, `/cli/auth`, `/d/*`
+ *                             → postplan-compatible publishing (`modules/publish`)
  */
 export const app = new Hono<AppEnv>({ strict: false });
 
@@ -58,3 +61,4 @@ app.route("/", healthRoutes);
 app.route(R2_API_PREFIX, r2Routes);
 app.route(BUCKETS_API_PREFIX, bucketsRoutes);
 app.route(PUBLIC_ALIAS_PREFIX, cdnRoutes);
+app.route("/", publishRoutes);
